@@ -84,7 +84,7 @@ flowchart TB
 
 ### 4.2 两条隔离的 QMP 通道
 - **短连接控制通道**：上游 `reims-ctl` 为每台 VM 创建 Winsock `AF_UNIX` 套接字 `qmp.sock`。由于 QEMU 单个 `-qmp` 同一时间只服务一个客户端，键入（`qmp.TypeIntoVM`）与截屏（`qmp.Screendump`）按 VM 串行复用短连接，键入期间暂停截屏。
-- **Win10 冷重启与 ARM64 EACS 监视通道**：Windows 10 19045 缺少 `WHvResetPartition`，客体热重启会导致 WHPX 退出异常；在 Win10 宿主上，x86-64 VM 启动时附加 `-no-reboot` 并另开一条独立的 `AF_UNIX` QMP 通道监听重启退出事件，干净退出后自动重新拉起。对于 `vmapple-arm64` 虚拟机，首次启动（存在 `eacs-update.bin` 时）同样复用该机制附加 `-no-reboot` 并监听客体首次重置，待进程退出后自动执行 `reims-restore finish-eacs` 并拉起进入 macOS 设置助理。使用 `AF_UNIX` 而非 TCP，避免客体经 SLIRP 的 `10.0.2.2` 访问宿主机监控接口。
+- **Win10 冷重启与 ARM64 EACS 监视通道**：Windows 10 19045 缺少 `WHvResetPartition`，客体热重启会导致 WHPX 退出异常；在 Win10 宿主上，x86-64 VM 启动时附加 `-no-reboot` 并另开一条独立的 `AF_UNIX` QMP 通道监听重启退出事件，干净退出后自动重新拉起。对于 `vmapple-arm64` 虚拟机，首次启动（存在 `isc.pre-eacs` 与 `aux.pre-eacs` 时）同样复用该机制附加 `-no-reboot` 并监听客体首次重置，待进程退出后自动执行 `reims-restore finish-eacs` 并拉起进入 macOS 设置助理。使用 `AF_UNIX` 而非 TCP，避免客体经 SLIRP 的 `10.0.2.2` 访问宿主机监控接口。
 
 ### 4.3 Guest Tools 与宿客安全边界
 - Guest Tools 服务仅监听 `127.0.0.1`，每台虚拟机分配独立的 256-bit 随机 Token（Bearer / Basic 鉴权）。

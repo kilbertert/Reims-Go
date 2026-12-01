@@ -42,7 +42,18 @@ index 54cd04e..8662995 100644
          check_space(&self.dir, free_space(&self.dir)?, used)?;
          copy_sparse(&f, 0, m.len(), &to, 0)?;
          Ok(Some(used))
-@@ -625,6 +626,7 @@ fn clone_file(from: &Path, to: &Path) -> bool {
+@@ -530,7 +531,9 @@ impl Files {
+             if name == EACS_DISK && !p.exists() {
+                 continue;
+             }
+-            File::open(&p)
++            OpenOptions::new()
++                .write(true)
++                .open(&p)
+                 .and_then(|f| f.sync_all())
+                 .with_context(|| format!("flush {}", p.display()))?;
+         }
+@@ -625,6 +628,7 @@ fn clone_file(from: &Path, to: &Path) -> bool {
  fn copy_sparse(from: &File, at: u64, len: u64, to: &Path, to_at: u64) -> Result<()> {
      use reims_apfs::file_at::FileAt as _;
      let out = File::create(to).with_context(|| format!("make {}", to.display()))?;
@@ -50,6 +61,26 @@ index 54cd04e..8662995 100644
      out.set_len(to_at + len)?;
      let mut buf = vec![0u8; 1 << 20];
      let mut done = 0;
+@@ -759,7 +763,9 @@ fn start_again(dir: &Path) -> Result<()> {
+         let f = File::open(&pre).with_context(|| format!("open {}", pre.display()))?;
+         copy_sparse(&f, 0, f.metadata()?.len(), &part, 0)?;
+     }
+-    File::open(&part)
++    OpenOptions::new()
++        .write(true)
++        .open(&part)
+         .and_then(|f| f.sync_all())
+         .with_context(|| format!("flush {}", part.display()))?;
+     std::fs::rename(&part, dir.join(DISK)).context("move the restored disk back into place")?;
+@@ -784,7 +790,7 @@ fn put_aux(dir: &Path, trimmed: &[u8]) -> Result<()> {
+         let p = dir.join(name);
+         let tmp = dir.join(format!("{name}.part"));
+         std::fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
+-        File::open(&tmp)?.sync_all()?;
++        OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
+         std::fs::rename(&tmp, &p).with_context(|| format!("move {} into place", p.display()))?;
+     }
+     Ok(())
 diff --git a/crates/reims-restore/src/sys/unix.rs b/crates/reims-restore/src/sys/unix.rs
 index 2ba5855..8f023df 100644
 --- a/crates/reims-restore/src/sys/unix.rs
@@ -111,7 +142,7 @@ index fdb62fc..0ff85da 100644
  /// The space free to this user on the volume `dir`, which exists, is on.
  pub fn free_space(dir: &Path) -> Result<u64> {
      let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
-@@ -26,8 +50,73 @@ pub fn free_space(dir: &Path) -> Result<u64> {
+@@ -26,8 +50,74 @@ pub fn free_space(dir: &Path) -> Result<u64> {
      Ok(free)
  }
  
@@ -180,6 +211,7 @@ index fdb62fc..0ff85da 100644
 +        }
 +        f.set_len(1u64 << 30).unwrap();
 +        drop(f);
++        std::fs::OpenOptions::new().write(true).open(&path).unwrap().sync_all().unwrap();
 +        let m = std::fs::metadata(&path).unwrap();
 +        let alloc = allocated_at(&path, &m);
 +        let _ = std::fs::remove_file(&path);
