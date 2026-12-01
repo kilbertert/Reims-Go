@@ -231,7 +231,7 @@ jobs:
           msystem: CLANGARM64
           update: true
           install: >-
-            git zstd tar diffutils make mingw-w64-clang-aarch64-toolchain
+            git curl zstd tar diffutils make mingw-w64-clang-aarch64-toolchain
             mingw-w64-clang-aarch64-cmake mingw-w64-clang-aarch64-meson
             mingw-w64-clang-aarch64-ninja mingw-w64-clang-aarch64-pkgconf
             mingw-w64-clang-aarch64-glib2 mingw-w64-clang-aarch64-pixman
@@ -426,7 +426,7 @@ jobs:
 
   report:
     needs: [resolve, build, build-arm64]
-    if: always() && needs.resolve.outputs.skip != 'true' && (failure() || needs.build.outputs.merged != '' || needs.build-arm64.outputs.merged != '')
+    if: always() && (github.event_name == 'schedule' || inputs.publish) && needs.resolve.outputs.skip != 'true' && (failure() || needs.build.outputs.merged != '' || needs.build-arm64.outputs.merged != '')
     runs-on: ubuntu-latest
     steps:
       - env:

@@ -366,42 +366,53 @@ index fdb62fc..ca923f9 100644
 +    }
 +}
 diff --git a/scripts/install-ctl.sh b/scripts/install-ctl.sh
-index d5f3235..a8816e0 100755
+index d5f3235..84d0257 100644
 --- a/scripts/install-ctl.sh
 +++ b/scripts/install-ctl.sh
-@@ -127,8 +127,12 @@ case "$OS/$ARCH" in
+@@ -126,16 +126,32 @@ case "$OS/$ARCH" in
+       --enable-slirp --enable-libusb --enable-spice --enable-gnutls)
      QEMU_BINARIES=(qemu-system-x86_64 qemu-system-aarch64)
      ;;
-   MINGW*/x86_64 | MSYS*/x86_64)
+-  MINGW*/x86_64 | MSYS*/x86_64)
 -    [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
-+    [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows x86-64, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
-     PLATFORM=windows-x86_64
-+    MSYS2_PREFIX_DIR=/clang64
-+    MSYS2_PKG_PREFIX=mingw-w64-clang-x86_64
-+    RUST_WIN_TARGET=x86_64-pc-windows-gnullvm
-+    RUST_WIN_ENV=x86_64_pc_windows_gnullvm
-     # WHPX, the Windows Hypervisor Platform, in place of KVM; the binaries in
-     # the prefix's bin, as reims-ctl runs them (qemu/current/bin); and no
-     # guest agent, which reims-ctl does not use and whose Windows build needs
-@@ -137,6 +141,17 @@ case "$OS/$ARCH" in
-       --enable-libusb --disable-guest-agent --bindir=bin)
-     QEMU_BINARIES=(qemu-system-x86_64.exe)
+-    PLATFORM=windows-x86_64
+-    # WHPX, the Windows Hypervisor Platform, in place of KVM; the binaries in
+-    # the prefix's bin, as reims-ctl runs them (qemu/current/bin); and no
+-    # guest agent, which reims-ctl does not use and whose Windows build needs
+-    # windmc, which none of the packages below provides.
+-    QEMU_CONFIGURE=(--target-list=x86_64-softmmu --enable-whpx --disable-sdl --enable-gtk --enable-slirp
+-      --enable-libusb --disable-guest-agent --bindir=bin)
+-    QEMU_BINARIES=(qemu-system-x86_64.exe)
++  MINGW*/x86_64 | MSYS*/x86_64 | MINGW*/aarch64 | MSYS*/aarch64)
++    if [[ ${MSYSTEM:-} == CLANGARM64 || $ARCH == aarch64 || $OS == *-ARM64 ]]; then
++      [[ ${MSYSTEM:-} == CLANGARM64 ]] || die "on Windows arm64, run this in MSYS2's CLANGARM64 shell (\"MSYS2 CLANGARM64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
++      PLATFORM=windows-arm64
++      MSYS2_PREFIX_DIR=/clangarm64
++      MSYS2_PKG_PREFIX=mingw-w64-clang-aarch64
++      RUST_WIN_TARGET=aarch64-pc-windows-gnullvm
++      RUST_WIN_ENV=aarch64_pc_windows_gnullvm
++      QEMU_CONFIGURE=(--target-list=aarch64-softmmu --enable-whpx --disable-sdl --disable-gtk --enable-slirp
++        --enable-gnutls --disable-guest-agent --bindir=bin)
++      QEMU_BINARIES=(qemu-system-aarch64.exe)
++    else
++      [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows x86-64, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
++      PLATFORM=windows-x86_64
++      MSYS2_PREFIX_DIR=/clang64
++      MSYS2_PKG_PREFIX=mingw-w64-clang-x86_64
++      RUST_WIN_TARGET=x86_64-pc-windows-gnullvm
++      RUST_WIN_ENV=x86_64_pc_windows_gnullvm
++      # WHPX, the Windows Hypervisor Platform, in place of KVM; the binaries in
++      # the prefix's bin, as reims-ctl runs them (qemu/current/bin); and no
++      # guest agent, which reims-ctl does not use and whose Windows build needs
++      # windmc, which none of the packages below provides.
++      QEMU_CONFIGURE=(--target-list=x86_64-softmmu --enable-whpx --disable-sdl --enable-gtk --enable-slirp
++        --enable-libusb --disable-guest-agent --bindir=bin)
++      QEMU_BINARIES=(qemu-system-x86_64.exe)
++    fi
      ;;
-+  MINGW*/aarch64 | MSYS*/aarch64)
-+    [[ ${MSYSTEM:-} == CLANGARM64 ]] || die "on Windows arm64, run this in MSYS2's CLANGARM64 shell (\"MSYS2 CLANGARM64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
-+    PLATFORM=windows-arm64
-+    MSYS2_PREFIX_DIR=/clangarm64
-+    MSYS2_PKG_PREFIX=mingw-w64-clang-aarch64
-+    RUST_WIN_TARGET=aarch64-pc-windows-gnullvm
-+    RUST_WIN_ENV=aarch64_pc_windows_gnullvm
-+    QEMU_CONFIGURE=(--target-list=aarch64-softmmu --enable-whpx --disable-sdl --disable-gtk --enable-slirp
-+      --enable-gnutls --disable-guest-agent --bindir=bin)
-+    QEMU_BINARIES=(qemu-system-aarch64.exe)
-+    ;;
    Darwin/arm64)
      PLATFORM=macos-arm64
-     # HVF, and no window of QEMU's own: the display's window is the library's.
-@@ -150,7 +165,7 @@ case "$OS/$ARCH" in
+@@ -150,7 +166,7 @@ case "$OS/$ARCH" in
        --enable-libusb --enable-gnutls)
      QEMU_BINARIES=(qemu-system-aarch64)
      ;;
@@ -410,7 +421,7 @@ index d5f3235..a8816e0 100755
  esac
  QEMU_BINARY=${QEMU_BINARIES[0]}
  # WINDOWS: in MSYS2 on Windows, whose own HOME is not the user's profile, where
-@@ -387,12 +402,18 @@ dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 n
+@@ -387,12 +403,18 @@ dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 n
    libXScrnSaver-devel libXtst-devel libxkbcommon-devel wayland-devel libdecor-devel
    libglvnd-devel libdrm-devel mesa-libgbm-devel dbus-devel systemd-devel gtk3-devel)
  # Windows: MSYS2's own git and curl, make (the cmake crate, building SDL3, looks
@@ -434,7 +445,7 @@ index d5f3235..a8816e0 100755
  case "$OS $distro_id $distro_like " in
    Darwin*) ;;
    MINGW* | MSYS*)
-@@ -560,10 +581,10 @@ fi
+@@ -560,10 +582,10 @@ fi
  # builds with its own release.
  CARGO_BIN="${CARGO_HOME:-$USER_HOME/.cargo}/bin"
  [[ $WINDOWS == 1 ]] && CARGO_BIN="$(cygpath -u "$CARGO_BIN")"
@@ -448,7 +459,7 @@ index d5f3235..a8816e0 100755
  if [[ -x "$CARGO_BIN/rustup" ]]; then
    export PATH="$CARGO_BIN:$PATH"
  fi
-@@ -581,28 +602,20 @@ if ! command -v rustup >/dev/null 2>&1; then
+@@ -581,28 +603,20 @@ if ! command -v rustup >/dev/null 2>&1; then
    fi
    export PATH="$CARGO_BIN:$PATH"
  fi
@@ -485,7 +496,7 @@ index d5f3235..a8816e0 100755
  fi
  
  # ------------------------------------------------------------------ sources
-@@ -780,19 +793,21 @@ if [[ $SKIP_QEMU == 0 ]]; then
+@@ -780,19 +794,21 @@ if [[ $SKIP_QEMU == 0 ]]; then
      [[ -n $staged ]] || die "QEMU's install has no bin/$QEMU_BINARY"
      PREFIX="${staged%/bin/*}" PREFIX="${PREFIX#"$STAGE"}"
      cp "$DIST/bin/$HELPER" "$STAGE$PREFIX/bin/"
@@ -514,7 +525,7 @@ index d5f3235..a8816e0 100755
        done
      } | sort -u | while read -r dll; do cp "$dll" "$STAGE$PREFIX/bin/"; done
    else
-@@ -891,22 +906,34 @@ fi
+@@ -891,22 +907,34 @@ fi
  }
  [[ -z $OLD_BIN ]] || put_back "$BIN" "$OLD_BIN"
  [[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"

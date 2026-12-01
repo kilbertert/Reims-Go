@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/**']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   verify:
@@ -79,3 +80,44 @@ jobs:
           $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
           if ($machine -ne 0xAA64) { throw ("Expected PE machine 0xAA64 (ARM64), got 0x{0:X4}" -f $machine) }
           Write-Host "PASS  Windows ARM64 cross-compile verified (PE machine 0xAA64)"
+
+  verify-arm64:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Frontend build
+        shell: pwsh
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend build
+
+      - name: Go test & vet (native ARM64)
+        shell: pwsh
+        run: |
+          go test ./...
+          go vet ./...
+
+      - name: Build & smoke-test native reims-go-windows-arm64.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path build/bin | Out-Null
+          go build -trimpath -tags desktop,production -ldflags "-H windowsgui" -o build/bin/reims-go-windows-arm64.exe .
+          $out = & build/bin/reims-go-windows-arm64.exe version | Out-String
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch '^reims-go ') { throw "reims-go-windows-arm64.exe version failed: $out" }
+          Write-Host "PASS  native Windows ARM64 binary executed: $($out.Trim())"
