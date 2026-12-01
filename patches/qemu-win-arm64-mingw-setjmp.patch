@@ -1,0 +1,45 @@
+diff --git a/include/system/os-win32.h b/include/system/os-win32.h
+index c2d16b2..13bf3c6 100644
+--- a/include/system/os-win32.h
++++ b/include/system/os-win32.h
+@@ -62,13 +62,12 @@ extern "C" {
+ #undef setjmp
+ #undef longjmp
+ /*
+- * These functions are not declared in setjmp.h because __aarch64__ defines
+- * setjmp to _setjmpex instead. However, they are still defined in libmingwex.a,
+- * which gets linked automatically.
++ * mingw-w64 commit 326b51ef75c4 removed __mingw_setjmp in favor of
++ * _setjmpex(env, NULL), paired with __mingw_longjmp from libmingwex.a so
++ * longjmp never performs SEH stack unwinding.
+  */
+-int __mingw_setjmp(jmp_buf);
+-void __attribute__((noreturn)) __mingw_longjmp(jmp_buf, int);
+-#define setjmp(env) __mingw_setjmp(env)
++__MINGW_ATTRIB_NORETURN __attribute__((__nothrow__)) void __cdecl __mingw_longjmp(jmp_buf, int);
++#define setjmp(env) _setjmpex(env, NULL)
+ #define longjmp(env, val) __mingw_longjmp(env, val)
+ #elif defined(_WIN64)
+ /*
+diff --git a/meson.build b/meson.build
+index 21fe54d..85e94bb 100644
+--- a/meson.build
++++ b/meson.build
+@@ -3219,13 +3219,12 @@ if host_os == 'windows'
+     #include <setjmp.h>
+     int main(void) {
+       /*
+-       * These functions are not available in setjmp header, but may be
+-       * available at link time, from libmingwex.a.
++       * mingw-w64 commit 326b51ef75c4 removed __mingw_setjmp in favor of
++       * _setjmpex(env, NULL), paired with __mingw_longjmp from libmingwex.a.
+        */
+-      extern int __mingw_setjmp(jmp_buf);
+-      extern void __attribute__((noreturn)) __mingw_longjmp(jmp_buf, int);
++      extern __MINGW_ATTRIB_NORETURN __attribute__((__nothrow__)) void __cdecl __mingw_longjmp(jmp_buf, int);
+       jmp_buf env;
+-      __mingw_setjmp(env);
++      _setjmpex(env, NULL);
+       __mingw_longjmp(env, 0);
+     }
+   ''', name: 'mingw setjmp and longjmp')

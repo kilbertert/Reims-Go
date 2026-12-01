@@ -14,3 +14,4 @@ vendor/qemu qemu-whpx-nested-virt-nonfatal.patch
 vendor/qemu qemu-win32-coroutine-fiber-commit.patch
 vendor/qemu qemu-whpx-arm64-vgic-bases.patch
 vendor/qemu qemu-whpx-arm64-msi-direct.patch
+vendor/qemu qemu-win-arm64-mingw-setjmp.patch

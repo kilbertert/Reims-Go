@@ -28,6 +28,7 @@
 | [`qemu-win32-coroutine-fiber-commit.patch`](qemu-win32-coroutine-fiber-commit.patch) | `vendor/qemu` (`util/coroutine-windows.c`) | 改用 `CreateFiberEx(64 KiB, 1 MiB, ...)` 将协程初始提交降至 1/16，并判空与检查 `IsThreadAFiber()`，避免高并发 I/O 时 `SwitchToFiber(NULL)` 崩溃 | `git apply --check` 通过；待编入 `alpha` 真机验证后提 PR |
 | [`qemu-whpx-arm64-vgic-bases.patch`](qemu-whpx-arm64-vgic-bases.patch) | `vendor/qemu` (`target/arm/whpx/whpx-all.c`, `hw/intc/arm_gicv3_whpx.c`) | 按 `mc->get_vgic_bases()` 动态配置 WHPX ARM64 vGICv3 `GicdBaseAddress` 与 `WHvArm64RegisterGicrBaseGpa`，使 `vmapple`（`0x10000000`/`0x10010000`）不再错配 `virt` 硬编码基址 | `git apply --check` 通过；待真机验证 |
 | [`qemu-whpx-arm64-msi-direct.patch`](qemu-whpx-arm64-msi-direct.patch) | `vendor/qemu` (`target/arm/whpx/whpx-all.c`) | 为 ARM64 WHPX 提供 `whpx_send_msi_direct`（返回 `false` 回退 `msix_notify` -> `arm-gicv2m` -> `whpx_gicv3_set_irq`），解除 `qemu-system-aarch64.exe` 链接 `reims-graphics-pci` 时的未定义符号 | `git apply --check` 通过；待真机验证 |
+| [`qemu-win-arm64-mingw-setjmp.patch`](qemu-win-arm64-mingw-setjmp.patch) | `vendor/qemu` (`meson.build`, `include/system/os-win32.h`) | 适配 mingw-w64 `326b51ef75c4` 移除 `__mingw_setjmp` 的变更，改用 `_setjmpex(env, NULL)` 搭配 `__mingw_longjmp`（保留无 SEH 栈展开语义），解除 MSYS2 `CLANGARM64` 配置失败 | `git apply --check` 通过；待 `windows-11-arm` CI 验证 |
 
 ---
 
@@ -102,6 +103,14 @@
 - **根因**：`hw/display/reims-graphics-pci.c` 在 `CONFIG_WHPX` 下调用 `whpx_send_msi_direct()`（声明于 `include/system/whpx.h:39`），但该函数仅在 `target/i386/whpx/whpx-apic.c` 定义，导致 `qemu-system-aarch64.exe` 开启 `--enable-whpx --enable-reims-vgpu` 时链接失败。
 - **最小修复**：在 `target/arm/whpx/whpx-all.c` 实现返回 `false` 的 `whpx_send_msi_direct`，按接口约定回退到 `msix_notify` -> `arm-gicv2m` -> `whpx_gicv3_set_irq`。
 - **实测状态**：`git apply --check` 通过；待真机验证。
+
+### 11. `qemu-win-arm64-mingw-setjmp.patch`
+- **建议 PR 标题**：`win32/arm64: use _setjmpex(env, NULL) instead of removed __mingw_setjmp`
+- **目标**：`steelbrain/qemu-reims-vgpu`（`meson.build:3217-3236`、`include/system/os-win32.h:64-72`，基线 commit `4571bc5f`）
+- **影响环境**：使用 mingw-w64 14.0.0（含提交 `326b51ef75c4`，2026-11-11）的 MSYS2 `CLANGARM64` 宿主。
+- **根因**：mingw-w64 `326b51ef75c4` 移除了 `libmingwex.a` 中的 ARM/AArch64 `__mingw_setjmp`（因 `_setjmpex(env, NULL)` 已提供等价的无 SEH 栈帧行为），导致 QEMU `meson.build` 在 `windows-arm64` 上探测 `mingw setjmp and longjmp` 链接失败。
+- **最小修复**：在 `meson.build` 链接测试与 `include/system/os-win32.h` 的 `#if defined(__aarch64__)` 分支将 `__mingw_setjmp(env)` 替换为 `_setjmpex(env, NULL)`，继续搭配 `__mingw_longjmp`（签名与 `<setjmp.h>` 一致）避免 SEH 栈展开；对 x86-64 路径零影响。
+- **实测状态**：`git apply --check` 与反向检查通过；待 `windows-11-arm` CI 完整构建验证。
 
 ---
 
