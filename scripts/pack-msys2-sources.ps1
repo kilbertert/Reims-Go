@@ -35,6 +35,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $PSBoundParameters.ContainsKey('CacheDir') -and -not (Test-Path -LiteralPath 'D:\')) {
+    $CacheDir = Join-Path $TempRoot 'msys2-sources-cache'
+}
 $localDb = Join-Path $Msys2 'var\lib\pacman\local'
 $bash    = Join-Path $Msys2 'usr\bin\bash.exe'
 $zstd    = Join-Path $Msys2 'usr\bin\zstd.exe'

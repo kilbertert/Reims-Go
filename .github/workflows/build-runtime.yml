@@ -235,7 +235,9 @@ jobs:
             mingw-w64-clang-aarch64-cmake mingw-w64-clang-aarch64-meson
             mingw-w64-clang-aarch64-ninja mingw-w64-clang-aarch64-pkgconf
             mingw-w64-clang-aarch64-glib2 mingw-w64-clang-aarch64-pixman
-            mingw-w64-clang-aarch64-libslirp mingw-w64-clang-aarch64-gnutls
+            mingw-w64-clang-aarch64-libslirp mingw-w64-clang-aarch64-libusb
+            mingw-w64-clang-aarch64-gnutls mingw-w64-clang-aarch64-dtc
+            mingw-w64-clang-aarch64-egl-headers mingw-w64-clang-aarch64-gles-headers
             mingw-w64-clang-aarch64-zstd mingw-w64-clang-aarch64-libva
             mingw-w64-clang-aarch64-mesa mingw-w64-clang-aarch64-vulkan-loader
             mingw-w64-clang-aarch64-python mingw-w64-clang-aarch64-python-pip

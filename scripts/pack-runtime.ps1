@@ -226,6 +226,14 @@ foreach ($targetName in $byTarget.Keys) {
             }
         }
         Invoke-Native 'git' @('-C', $verifyDir, '-c', 'user.name=verify', '-c', 'user.email=verify@local', 'add', '-A')
+        $lsArgs = @('-C', $repo, 'ls-tree', '-r', $headRev)
+        if ($paths.Count) { $lsArgs += '--'; $lsArgs += $paths }
+        $execPaths = @(& git @lsArgs | ForEach-Object {
+            if ($_ -match '^100755\s+blob\s+[0-9a-f]+\t(.+)$') { $Matches[1] }
+        })
+        if ($execPaths.Count) {
+            Invoke-Native 'git' (@('-C', $verifyDir, 'update-index', '--chmod=+x', '--') + $execPaths)
+        }
         Invoke-Native 'git' @('-C', $verifyDir, '-c', 'user.name=verify', '-c', 'user.email=verify@local', 'commit', '-q', '-m', 'base')
         Invoke-Native 'git' @('-C', $verifyDir, 'add', '--renormalize', '.')
         Invoke-Native 'git' @('-C', $verifyDir, '-c', 'user.name=verify', '-c', 'user.email=verify@local', 'commit', '-q', '--allow-empty', '-m', 'normalize-lf')
@@ -247,6 +255,20 @@ foreach ($targetName in $byTarget.Keys) {
             $expStat  = (& git -C $verifyDir diff --stat | Out-String).Trim()
             Write-Host "Build tree diff --stat:`n$treeStat"
             Write-Host "Expected patch stack diff --stat:`n$expStat"
+            $treeLines = $treeDiff -split "`n"
+            $expLines  = $expectedDiff -split "`n"
+            $maxLines  = [Math]::Max($treeLines.Count, $expLines.Count)
+            $shown = 0
+            for ($li = 0; $li -lt $maxLines -and $shown -lt 5; $li++) {
+                $tl = if ($li -lt $treeLines.Count) { $treeLines[$li] } else { '<EOF>' }
+                $el = if ($li -lt $expLines.Count)  { $expLines[$li] }  else { '<EOF>' }
+                if ($tl -cne $el) {
+                    Write-Host "First diff at line $($li + 1):"
+                    Write-Host "  build:    $tl"
+                    Write-Host "  expected: $el"
+                    $shown++
+                }
+            }
             throw "Patch stack ($(($group | ForEach-Object { $_.Name }) -join ', ')) does not match the build tree's diff in $repo. Stop: don't edit patches automatically (AGENTS.md rule 4)."
         }
     } finally {
