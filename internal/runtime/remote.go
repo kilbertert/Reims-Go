@@ -24,6 +24,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	stdruntime "runtime"
 	"sort"
 	"strings"
 	"time"
@@ -100,8 +101,25 @@ type Source struct {
 	APIBase   string
 	WebBase   string
 	Repo      string
+	Arch      string // Go arch ("amd64" or "arm64"); defaults to runtime.GOARCH
 	Client    *http.Client
 	Fallbacks []Source
+}
+
+// ArchivePrefixForArch returns the runtime tarball filename prefix for a Go
+// architecture ("arm64" -> "reims-runtime-win-arm64-", default x64).
+func ArchivePrefixForArch(goarch string) string {
+	if strings.EqualFold(strings.TrimSpace(goarch), "arm64") {
+		return "reims-runtime-win-arm64-"
+	}
+	return "reims-runtime-win-x64-"
+}
+
+func (s Source) effectiveArch() string {
+	if strings.TrimSpace(s.Arch) != "" {
+		return strings.TrimSpace(s.Arch)
+	}
+	return stdruntime.GOARCH
 }
 
 func githubSource(client *http.Client) Source {
@@ -256,6 +274,9 @@ func (s Source) ListRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 	}
 	var lastErr error
 	for _, fb := range s.Fallbacks {
+		if fb.Arch == "" {
+			fb.Arch = s.Arch
+		}
 		fbOut, fbErr := fb.listRemoteSingle(ctx, includeAlpha)
 		if fbErr == nil {
 			return fbOut, nil
@@ -312,9 +333,10 @@ func (s Source) listRemoteSingle(ctx context.Context, includeAlpha bool) ([]Remo
 		if isAlphaRelease(r.Prerelease, r.Name) {
 			rem.Channel = ChannelAlpha
 		}
+		archiveWant := ArchivePrefixForArch(s.effectiveArch()) + commit + ".tar.zst"
 		for _, a := range r.Assets {
 			switch {
-			case a.Name == "reims-runtime-win-x64-"+commit+".tar.zst":
+			case a.Name == archiveWant:
 				rem.ArchiveName, rem.ArchiveURL, rem.ArchiveSize = a.Name, a.URL, a.Size
 			case a.Name == sumsAsset:
 				rem.SumsURL = a.URL
@@ -449,12 +471,13 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 			PublishedAt: e.Updated,
 			PageURL:     pageURL,
 		}
+		archiveWant := ArchivePrefixForArch(s.effectiveArch()) + commit + ".tar.zst"
 		for _, m := range reExpandedAssetHref.FindAllStringSubmatch(expHTML, -1) {
 			href := m[1]
 			name := path.Base(href)
 			dl := web + href
 			switch {
-			case name == "reims-runtime-win-x64-"+commit+".tar.zst":
+			case name == archiveWant:
 				rem.ArchiveName, rem.ArchiveURL = name, dl
 			case name == sumsAsset:
 				rem.SumsURL = dl

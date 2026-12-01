@@ -659,6 +659,8 @@ export namespace host {
 	export class WHPXCapabilities {
 	    modern_os: boolean;
 	    apic_emulation: boolean;
+	    arm64_support?: boolean;
+	    gicv3_emulation?: boolean;
 	    kernel_irqchip_available: boolean;
 	    nested_virt_property: boolean;
 	    nested_virt_probe_error?: string;
@@ -671,6 +673,8 @@ export namespace host {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.modern_os = source["modern_os"];
 	        this.apic_emulation = source["apic_emulation"];
+	        this.arm64_support = source["arm64_support"];
+	        this.gicv3_emulation = source["gicv3_emulation"];
 	        this.kernel_irqchip_available = source["kernel_irqchip_available"];
 	        this.nested_virt_property = source["nested_virt_property"];
 	        this.nested_virt_probe_error = source["nested_virt_probe_error"];
@@ -1648,6 +1652,7 @@ export namespace reims {
 	    source_mode?: string;
 	    macos?: string;
 	    offline?: boolean;
+	    ipsw?: string;
 	    installer?: string;
 	    cpus?: number;
 	    memory?: string;
@@ -1679,6 +1684,7 @@ export namespace reims {
 	        this.source_mode = source["source_mode"];
 	        this.macos = source["macos"];
 	        this.offline = source["offline"];
+	        this.ipsw = source["ipsw"];
 	        this.installer = source["installer"];
 	        this.cpus = source["cpus"];
 	        this.memory = source["memory"];
@@ -1845,6 +1851,8 @@ export namespace reims {
 	    guest_tools_disabled?: boolean;
 	    shared_dir?: string;
 	    guest_lang?: string;
+	    needs_eacs_finish?: boolean;
+	    eacs_first_boot_pending?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new VMDetail(source);
@@ -1892,6 +1900,8 @@ export namespace reims {
 	        this.guest_tools_disabled = source["guest_tools_disabled"];
 	        this.shared_dir = source["shared_dir"];
 	        this.guest_lang = source["guest_lang"];
+	        this.needs_eacs_finish = source["needs_eacs_finish"];
+	        this.eacs_first_boot_pending = source["eacs_first_boot_pending"];
 	    }
 	}
 	export class VMListItem {

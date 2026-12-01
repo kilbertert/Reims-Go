@@ -77,3 +77,58 @@ func TestCheckUpdateFindsNewerStableOnly(t *testing.T) {
 		t.Fatalf("expected HasUpdate=false when already on latest: %+v", upToDate)
 	}
 }
+
+func TestCheckUpdateSelectsMatchingArchAsset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{
+				"tag_name":"v0.3.0",
+				"draft":false,
+				"prerelease":false,
+				"published_at":"2026-12-01T00:00:00Z",
+				"html_url":"https://github.com/Nwflower/Reims-Go/releases/tag/v0.3.0",
+				"assets":[
+					{"name":"reims-go-cli-v0.3.0-windows-amd64.exe","size":11,"browser_download_url":"https://example.test/cli-amd64.exe"},
+					{"name":"reims-go-v0.3.0-windows-arm64.exe","size":13,"browser_download_url":"https://example.test/gui-arm64.exe"},
+					{"name":"reims-go-v0.3.0-windows-amd64.exe","size":14,"browser_download_url":"https://example.test/gui-amd64.exe"},
+					{"name":"SHA256SUMS.txt","size":200,"browser_download_url":"https://example.test/SHA256SUMS.txt"}
+				]
+			}
+		]`))
+	}))
+	defer srv.Close()
+
+	amd64Info, err := (Source{APIBase: srv.URL, Repo: "Nwflower/Reims-Go", Arch: "amd64", Client: srv.Client()}).CheckUpdate(context.Background(), "v0.2.8")
+	if err != nil {
+		t.Fatalf("CheckUpdate(amd64): %v", err)
+	}
+	if amd64Info.AssetName != "reims-go-v0.3.0-windows-amd64.exe" || amd64Info.DownloadURL != "https://example.test/gui-amd64.exe" {
+		t.Fatalf("amd64 picked wrong asset: %+v", amd64Info)
+	}
+
+	arm64Info, err := (Source{APIBase: srv.URL, Repo: "Nwflower/Reims-Go", Arch: "arm64", Client: srv.Client()}).CheckUpdate(context.Background(), "v0.2.8")
+	if err != nil {
+		t.Fatalf("CheckUpdate(arm64): %v", err)
+	}
+	if arm64Info.AssetName != "reims-go-v0.3.0-windows-arm64.exe" || arm64Info.DownloadURL != "https://example.test/gui-arm64.exe" {
+		t.Fatalf("arm64 picked wrong asset: %+v", arm64Info)
+	}
+
+	// An amd64-only release must never offer its .exe to an arm64 host.
+	amd64OnlySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"tag_name":"v0.3.1","draft":false,"prerelease":false,"assets":[
+			{"name":"reims-go-v0.3.1-windows-amd64.exe","size":14,"browser_download_url":"https://example.test/gui-amd64.exe"},
+			{"name":"SHA256SUMS.txt","size":200,"browser_download_url":"https://example.test/SHA256SUMS.txt"}
+		]}]`))
+	}))
+	defer amd64OnlySrv.Close()
+	arm64Miss, err := (Source{APIBase: amd64OnlySrv.URL, Repo: "Nwflower/Reims-Go", Arch: "arm64", Client: amd64OnlySrv.Client()}).CheckUpdate(context.Background(), "v0.2.8")
+	if err != nil {
+		t.Fatalf("CheckUpdate(arm64 miss): %v", err)
+	}
+	if arm64Miss.DownloadURL != "" {
+		t.Fatalf("arm64 must not pick amd64 asset: %+v", arm64Miss)
+	}
+}

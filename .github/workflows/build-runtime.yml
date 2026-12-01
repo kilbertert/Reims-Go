@@ -200,52 +200,205 @@ jobs:
             -Zstd (Join-Path '${{ steps.msys2.outputs.msys2-location }}' 'usr\bin\zstd.exe') `
             -AppliedPatches @($env:APPLIED_PATCHES -split ',' | Where-Object { $_ })
 
-      - name: Upload alpha artifacts
+      - name: Upload alpha artifacts (x64)
         uses: actions/upload-artifact@v4
         with:
           name: reims-runtime-win-x64-${{ env.RELEASE_ID }}-alpha
           path: |
-            ${{ runner.temp }}/releases/reims-runtime-*.tar.zst
+            ${{ runner.temp }}/releases/reims-runtime-win-x64-*.tar.zst
+            ${{ runner.temp }}/releases/reims-runtime-src-*.tar.zst
+            ${{ runner.temp }}/releases/reims-runtime-msys2-src-*.tar.zst
+            ${{ runner.temp }}/releases/reims-runtime-symbols-*.tar.zst
             ${{ runner.temp }}/releases/SHA256SUMS.txt
           retention-days: 14
 
+  build-arm64:
+    needs: resolve
+    if: needs.resolve.outputs.skip != 'true'
+    runs-on: windows-11-arm
+    timeout-minutes: 150
+    outputs:
+      applied: ${{ steps.patches.outputs.applied }}
+      merged: ${{ steps.patches.outputs.merged }}
+      conflict: ${{ steps.patches.outputs.conflict }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSYS2 CLANGARM64
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: true
+          install: >-
+            git zstd tar diffutils make mingw-w64-clang-aarch64-toolchain
+            mingw-w64-clang-aarch64-cmake mingw-w64-clang-aarch64-meson
+            mingw-w64-clang-aarch64-ninja mingw-w64-clang-aarch64-pkgconf
+            mingw-w64-clang-aarch64-glib2 mingw-w64-clang-aarch64-pixman
+            mingw-w64-clang-aarch64-libslirp mingw-w64-clang-aarch64-gnutls
+            mingw-w64-clang-aarch64-zstd mingw-w64-clang-aarch64-libva
+            mingw-w64-clang-aarch64-mesa mingw-w64-clang-aarch64-vulkan-loader
+            mingw-w64-clang-aarch64-python mingw-w64-clang-aarch64-python-pip
+
+      - name: Check out upstream and apply the patch queue
+        id: patches
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'reims-vgpu'
+          foreach ($d in 'cargo', 'xdg-data', 'xdg-cache') { New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP $d) | Out-Null }
+          git config --global core.autocrlf false
+          git clone -q $env:UPSTREAM_URL $work
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C $work checkout -q '${{ needs.resolve.outputs.commit }}'
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          git -C $work submodule update --init --depth 1 vendor/qemu
+          if ($LASTEXITCODE) { git -C $work submodule update --init vendor/qemu }
+          if ($LASTEXITCODE) { throw 'vendor/qemu submodule failed' }
+          $short = (git -C $work rev-parse --short=7 HEAD).Trim()
+          $releaseId = "$short${{ needs.resolve.outputs.suffix }}"
+
+          $resultFile = Join-Path $env:RUNNER_TEMP 'patches.json'
+          try {
+            pwsh -NoProfile -File scripts/apply-patch-series.ps1 -ReimsRepo $work -ResultFile $resultFile
+            $ok = $LASTEXITCODE -eq 0
+          } finally {
+            if (Test-Path $resultFile) {
+              $r = Get-Content -Raw $resultFile | ConvertFrom-Json
+              "applied=$(@($r.applied) -join ',')" >> $env:GITHUB_OUTPUT
+              "merged=$(@($r.merged) -join ',')" >> $env:GITHUB_OUTPUT
+              "conflict=$($r.conflict)" >> $env:GITHUB_OUTPUT
+              "APPLIED_PATCHES=$(@($r.applied) -join ',')" >> $env:GITHUB_ENV
+            }
+          }
+          if (-not $ok) { throw 'patch queue does not apply' }
+          "UPSTREAM_DIR=$work" >> $env:GITHUB_ENV
+          "SHORT_COMMIT=$short" >> $env:GITHUB_ENV
+          "RELEASE_ID=$releaseId" >> $env:GITHUB_ENV
+          "CARGO_HOME=$(Join-Path $env:RUNNER_TEMP 'cargo')" >> $env:GITHUB_ENV
+          "XDG_DATA_HOME=$(Join-Path $env:RUNNER_TEMP 'xdg-data')" >> $env:GITHUB_ENV
+          "XDG_CACHE_HOME=$(Join-Path $env:RUNNER_TEMP 'xdg-cache')" >> $env:GITHUB_ENV
+
+      - name: Build upstream runtime in MSYS2 CLANGARM64
+        shell: msys2 {0}
+        env:
+          REIMS_INSTALL_SKIP_HOST_CHECKS: "1"
+        run: |
+          set -euo pipefail
+          cd "$(cygpath -u "$UPSTREAM_DIR")"
+          bash scripts/install-ctl.sh --yes
+
+      - name: Package alpha runtime (arm64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outDir = Join-Path $env:RUNNER_TEMP 'releases'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $applied = @($env:APPLIED_PATCHES -split ',' | Where-Object { $_ })
+          & ./scripts/pack-runtime.ps1 `
+            -Arch arm64 `
+            -ReimsRepo $env:UPSTREAM_DIR `
+            -CargoHome $env:CARGO_HOME `
+            -QemuDir (Join-Path $env:XDG_DATA_HOME 'reims-ctl\qemu\current') `
+            -Msys2 '${{ steps.msys2.outputs.msys2-location }}' `
+            -OutDir $outDir `
+            -TempRoot $env:RUNNER_TEMP `
+            -Channel alpha `
+            -ReleaseId $env:RELEASE_ID `
+            -Patches $applied
+
+      - name: Alpha entry gate (arm64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./scripts/check-runtime-alpha.ps1 `
+            -Arch arm64 `
+            -OutDir (Join-Path $env:RUNNER_TEMP 'releases') `
+            -Commit $env:RELEASE_ID -RequireSlim `
+            -Zstd (Join-Path '${{ steps.msys2.outputs.msys2-location }}' 'usr\bin\zstd.exe') `
+            -AppliedPatches @($env:APPLIED_PATCHES -split ',' | Where-Object { $_ })
+
+      - name: Upload alpha artifacts (arm64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: reims-runtime-win-arm64-${{ env.RELEASE_ID }}-alpha
+          path: |
+            ${{ runner.temp }}/releases/reims-runtime-win-arm64-*.tar.zst
+            ${{ runner.temp }}/releases/reims-runtime-msys2-arm64-src-*.tar.zst
+            ${{ runner.temp }}/releases/reims-runtime-symbols-arm64-*.tar.zst
+            ${{ runner.temp }}/releases/SHA256SUMS.txt
+          retention-days: 14
+
+  publish:
+    needs: [resolve, build, build-arm64]
+    if: needs.resolve.outputs.skip != 'true' && (github.event_name == 'schedule' || inputs.publish)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download x64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: reims-runtime-win-x64-${{ needs.build.outputs.release_id }}-alpha
+          path: ${{ runner.temp }}/x64
+
+      - name: Download arm64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: reims-runtime-win-arm64-${{ needs.build.outputs.release_id }}-alpha
+          path: ${{ runner.temp }}/arm64
+
       - name: Publish alpha prerelease (never stable)
-        if: github.event_name == 'schedule' || inputs.publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MERGED: ${{ steps.patches.outputs.merged }}
+          RELEASE_ID: ${{ needs.build.outputs.release_id }}
+          SHORT_COMMIT: ${{ needs.build.outputs.short }}
+          APPLIED_PATCHES: ${{ needs.build.outputs.applied }}
+          MERGED: ${{ needs.build.outputs.merged }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $c = $env:RELEASE_ID
           $short = $env:SHORT_COMMIT
-          $dir = Join-Path $env:RUNNER_TEMP 'releases'
-          $assets = @("reims-runtime-win-x64-$c.tar.zst", "reims-runtime-src-$c.tar.zst", "reims-runtime-msys2-src-$c.tar.zst", "reims-runtime-symbols-$c.tar.zst", 'SHA256SUMS.txt') |
-            ForEach-Object { Join-Path $dir $_ }
+          $dir = Join-Path $env:RUNNER_TEMP 'publish'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          foreach ($src in (Join-Path $env:RUNNER_TEMP 'x64'), (Join-Path $env:RUNNER_TEMP 'arm64')) {
+            Get-ChildItem -LiteralPath $src -Filter '*.tar.zst' -File | ForEach-Object {
+              Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dir $_.Name) -Force
+            }
+          }
+          $assets = @(Get-ChildItem -LiteralPath $dir -Filter '*.tar.zst' -File | Sort-Object Name)
+          $sumLines = @($assets | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          })
+          $sumsFile = Join-Path $dir 'SHA256SUMS.txt'
+          [IO.File]::WriteAllText($sumsFile, ($sumLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+          $uploadFiles = @($assets.FullName) + @($sumsFile)
           $applied = if ($env:APPLIED_PATCHES) { ($env:APPLIED_PATCHES -split ',' | ForEach-Object { "- ``$_``" }) -join "`n" } else { '- (none)' }
           $merged = if ($env:MERGED) { "`n`nAlready upstream, skipped (retire from patches/): $env:MERGED" } else { '' }
           $notes = @"
-          **Alpha** runtime (``$c``), built automatically from upstream [steelbrain/reims-vgpu@$short](https://github.com/steelbrain/reims-vgpu/commit/${{ needs.resolve.outputs.commit }}).
+          **Alpha** runtime (``$c``, Windows x64 + Windows ARM64), built automatically from upstream [steelbrain/reims-vgpu@$short](https://github.com/steelbrain/reims-vgpu/commit/${{ needs.resolve.outputs.commit }}).
 
-          Not smoke-tested on a real host. It becomes stable only after ``scripts/smoke-runtime.ps1`` passes on a real Windows host and a person approves (portable-runtime-spec.md section 6).
+          Not smoke-tested on a real host. It becomes stable only after ``scripts/smoke-runtime.ps1`` passes on a real Windows host and a person approves (portable-runtime-spec.md section 5).
 
           Local patches applied (sources and patches are in the attached source packages):
           $applied$merged
 
-          The optional ``reims-runtime-symbols-$c.tar.zst`` contains matching debug files for crash analysis.
+          The optional ``reims-runtime-symbols-*.tar.zst`` archives contain matching debug files for crash analysis.
 
           Build: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID
           "@
-          gh release create "runtime-$c" @assets --prerelease --title "Portable Runtime runtime-$c (alpha)" --notes $notes
+          gh release create "runtime-$c" @uploadFiles --prerelease --title "Portable Runtime runtime-$c (alpha)" --notes $notes
           if ($LASTEXITCODE) { throw "gh release create failed ($LASTEXITCODE)" }
 
       - name: Mirror alpha prerelease to GitCode (best-effort)
-        if: github.event_name == 'schedule' || inputs.publish
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
           GITHUB_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.build.outputs.release_id }}
         shell: pwsh
         run: |
           if (-not $env:GITCODE_TOKEN) {
@@ -258,7 +411,6 @@ jobs:
           python scripts/sync-gitcode-release.py $tag
 
       - name: Prune old alpha prereleases
-        if: github.event_name == 'schedule' || inputs.publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -273,16 +425,17 @@ jobs:
           }
 
   report:
-    needs: [resolve, build]
-    if: always() && needs.resolve.outputs.skip != 'true' && (failure() || needs.build.outputs.merged != '')
+    needs: [resolve, build, build-arm64]
+    if: always() && needs.resolve.outputs.skip != 'true' && (failure() || needs.build.outputs.merged != '' || needs.build-arm64.outputs.merged != '')
     runs-on: ubuntu-latest
     steps:
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RESULT: ${{ needs.build.result }}
+          RESULT_X64: ${{ needs.build.result }}
+          RESULT_ARM64: ${{ needs.build-arm64.result }}
           COMMIT: ${{ needs.resolve.outputs.commit }}
-          CONFLICT: ${{ needs.build.outputs.conflict }}
-          MERGED: ${{ needs.build.outputs.merged }}
+          CONFLICT: ${{ needs.build.outputs.conflict || needs.build-arm64.outputs.conflict }}
+          MERGED: ${{ needs.build.outputs.merged || needs.build-arm64.outputs.merged }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -296,11 +449,11 @@ jobs:
               gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"
             fi
           }
-          if [ "$RESULT" != "success" ]; then
+          if [ "$RESULT_X64" != "success" ] || [ "$RESULT_ARM64" != "success" ]; then
             if [ -n "$CONFLICT" ]; then
               why="Patch \`$CONFLICT\` neither applies to upstream \`$COMMIT\` nor is already there. Per AGENTS.md rule 4 the patch was not edited; a person decides how to rebase or retire it."
             else
-              why="The build, packaging or alpha gate failed for upstream \`$COMMIT\`; see the log."
+              why="The build, packaging or alpha gate failed for upstream \`$COMMIT\` (x64=$RESULT_X64, arm64=$RESULT_ARM64); see the log."
             fi
             file_issue "Runtime alpha build failed" "$why"$'\n\n'"Run: $RUN_URL"$'\n\n'"No alpha was published."
           fi

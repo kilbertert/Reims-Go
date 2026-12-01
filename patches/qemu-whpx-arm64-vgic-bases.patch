@@ -1,0 +1,68 @@
+diff --git a/hw/intc/arm_gicv3_whpx.c b/hw/intc/arm_gicv3_whpx.c
+index 849a005..93b1a8f 100644
+--- a/hw/intc/arm_gicv3_whpx.c
++++ b/hw/intc/arm_gicv3_whpx.c
+@@ -9,6 +9,7 @@
+ 
+ #include "qemu/osdep.h"
+ #include "qapi/error.h"
++#include "hw/core/boards.h"
+ #include "hw/intc/arm_gicv3_common.h"
+ #include "qemu/error-report.h"
+ #include "qemu/module.h"
+@@ -185,10 +186,20 @@ static void whpx_gicv3_realize(DeviceState *dev, Error **errp)
+ 
+     gicv3_init_irqs_and_mmio(s, whpx_gicv3_set_irq, NULL);
+ 
++    MachineState *ms = MACHINE(qdev_get_machine());
++    MachineClass *mc = MACHINE_GET_CLASS(ms);
++    uint64_t dist_base = 0x08000000;
++    uint64_t redist_base = 0x080A0000;
++    if (mc->get_vgic_bases &&
++        !mc->get_vgic_bases(ms, &dist_base, &redist_base)) {
++        error_setg(errp, "WHPX: machine has no GICv3 for the platform vGIC");
++        return;
++    }
++
+     for (i = 0; i < s->num_cpu; i++) {
+         CPUState *cpu_state = qemu_get_cpu(i);
+         ARMCPU *cpu = ARM_CPU(cpu_state);
+-        WHV_REGISTER_VALUE val = {.Reg64 = 0x080A0000 + (GICV3_REDIST_SIZE * i)};
++        WHV_REGISTER_VALUE val = {.Reg64 = redist_base + (GICV3_REDIST_SIZE * i)};
+         whpx_set_reg(cpu_state, WHvArm64RegisterGicrBaseGpa, val);
+         define_arm_cp_regs(cpu, gicv3_cpuif_reginfo);
+     }
+diff --git a/target/arm/whpx/whpx-all.c b/target/arm/whpx/whpx-all.c
+index ded42c9..91e4d3f 100644
+--- a/target/arm/whpx/whpx-all.c
++++ b/target/arm/whpx/whpx-all.c
+@@ -947,17 +947,26 @@ int whpx_accel_init(AccelState *as, MachineState *ms)
+ 
+     /*
+      * The only currently supported configuration for the interrupt
+-     * controller is kernel-irqchip=on,gic-version=3, with the `virt`
+-     * machine.
++     * controller is kernel-irqchip=on,gic-version=3. Default to the
++     * `virt` machine's base_memmap unless the machine overrides the
++     * vGIC bases (e.g., `vmapple`).
+      *
+      * Initialising the vGIC here because it needs to be done prior to
+      * WHvSetupPartition.
+      */
++    uint64_t dist_base = 0x08000000;
++    uint64_t redist_base = 0x080A0000;
++    if (mc->get_vgic_bases &&
++        !mc->get_vgic_bases(ms, &dist_base, &redist_base)) {
++        error_report("WHPX: machine has no GICv3 for the platform vGIC");
++        ret = -EINVAL;
++        goto error;
++    }
+ 
+     WHV_ARM64_IC_PARAMETERS ic_params = {
+         .EmulationMode = WHvArm64IcEmulationModeGicV3,
+         .GicV3Parameters = {
+-            .GicdBaseAddress = 0x08000000,
++            .GicdBaseAddress = dist_base,
+             .GitsTranslaterBaseAddress = 0x08080000,
+             .GicLpiIntIdBits = 0,
+             .GicPpiPerformanceMonitorsInterrupt = VIRTUAL_PMU_IRQ,

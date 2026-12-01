@@ -60,6 +60,7 @@ export type VMAction =
   | 'screenshot'
   | 'eject'
   | 'finishInstall'
+  | 'finishEACS'
   | 'enterRecovery'
   | 'attachInstaller'
   | 'attachGuestTools'
@@ -625,6 +626,29 @@ export const VMPage: React.FC<Props> = ({
           {running && (
             <Button busy={busyAction === 'restart'} disabled={busy} onClick={() => onAction('restart')}>
               {tr('restartToApply')}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {detail?.eacs_first_boot_pending && (
+        <div className="notice notice-info">
+          <span className="notice-main">
+            <Info size={15} className="notice-icon" aria-hidden="true" />
+            <span>{tr('arm64EACSFirstBootHint')}</span>
+          </span>
+        </div>
+      )}
+
+      {detail?.needs_eacs_finish && (
+        <div className="notice notice-info">
+          <span className="notice-main">
+            <Info size={15} className="notice-icon" aria-hidden="true" />
+            <span>{tr('arm64EACSFinishHint')}</span>
+          </span>
+          {!running && (
+            <Button busy={busyAction === 'finishEACS'} disabled={busy} onClick={() => onAction('finishEACS')}>
+              {tr('arm64EACSFinishAction')}
             </Button>
           )}
         </div>

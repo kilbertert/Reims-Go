@@ -5,26 +5,32 @@ License, Version 2.0 (see `LICENSE`). That license applies to Reims-Go's own cod
 only and is separate from the portable runtime bundle it invokes as an external
 child process.
 
-The portable runtime bundle (`reims-runtime-win-x64-<commit>.tar.zst`) contains
-precompiled binaries built from the following upstream open-source projects.
-Each runtime release ships the matching source package, `NOTICE.md`, and
-`licenses/` (see `docs/portable-runtime-spec.md` §6):
+The portable runtime bundles (`reims-runtime-win-x64-<commit>.tar.zst` and
+`reims-runtime-win-arm64-<commit>.tar.zst`) contain precompiled binaries built
+from the following upstream open-source projects. Each runtime release ships
+the matching source packages, `NOTICE.md`, and `licenses/` (see
+`docs/portable-runtime-spec.md` §6):
 
-1. **reims-vgpu / reims-ctl**
+1. **reims-vgpu / reims-ctl / reims-restore**
    - Upstream: https://github.com/steelbrain/reims-vgpu
    - License: `GPL-2.0-or-later OR LGPL-3.0-or-later`
 2. **metal2vulkan / metal2vulkan-runtime**
    - Upstream: https://github.com/steelbrain/metal2vulkan
    - License: See upstream repository license
-3. **reims-util**
+3. **reims-util** (Windows x64 runtime bundle)
    - Upstream: https://github.com/steelbrain/reims-util
    - License: See upstream repository license
 4. **QEMU (qemu-reims-vgpu fork)**
    - Upstream: https://github.com/steelbrain/qemu-reims-vgpu
    - License: `GPL-2.0-only` / `GPL-2.0-or-later` (and component licenses in QEMU)
-5. **MSYS2 CLANG64 runtime libraries, libva, Mesa vaon12**
+5. **MSYS2 CLANG64 / CLANGARM64 runtime libraries, libva, Mesa vaon12**
    - Upstream: https://github.com/msys2/MINGW-packages
    - License: Respective open-source licenses of each packaged DLL
+
+On Windows ARM64, `reims-ctl` downloads the **Ambrosia** guest boot firmware
+(`https://github.com/steelbrain/ambrosia`, `GPL-2.0-or-later OR LGPL-3.0-or-later`)
+on demand at runtime with SHA-256 verification rather than bundling it inside
+the portable runtime archive.
 
 No Apple proprietary files, macOS installers, recovery images, or SMC keys are
 included in this repository or in any runtime bundle.

@@ -134,6 +134,10 @@ export function FinishInstall(arg1) {
   return window['go']['app']['App']['FinishInstall'](arg1);
 }
 
+export function FinishVMEACS(arg1) {
+  return window['go']['app']['App']['FinishVMEACS'](arg1);
+}
+
 export function FocusVMWindow(arg1) {
   return window['go']['app']['App']['FocusVMWindow'](arg1);
 }

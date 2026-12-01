@@ -29,20 +29,23 @@ param(
     [switch]$RequireSlim,
     # Only for checking packages built before the 2026-11-28 rename ("candidate").
     [string]$ExpectChannel = 'alpha',
-    [string]$TempRoot = $env:RUNNER_TEMP
+    [string]$TempRoot = $env:RUNNER_TEMP,
+    [ValidateSet('x64', 'arm64')]
+    [string]$Arch = 'x64'
 )
 
 $ErrorActionPreference = 'Stop'
+$isArm64 = $Arch -eq 'arm64'
 $AppliedPatches = @($AppliedPatches | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 $names = @{
-    runtime = "reims-runtime-win-x64-$Commit.tar.zst"
+    runtime = "reims-runtime-win-$Arch-$Commit.tar.zst"
     source  = "reims-runtime-src-$Commit.tar.zst"
-    msys2   = "reims-runtime-msys2-src-$Commit.tar.zst"
+    msys2   = $(if ($isArm64) { "reims-runtime-msys2-arm64-src-$Commit.tar.zst" } else { "reims-runtime-msys2-src-$Commit.tar.zst" })
     sums    = 'SHA256SUMS.txt'
 }
 
-$symbolsName = "reims-runtime-symbols-$Commit"
+$symbolsName = if ($isArm64) { "reims-runtime-symbols-arm64-$Commit" } else { "reims-runtime-symbols-$Commit" }
 if ($RequireSlim -or (Test-Path -LiteralPath (Join-Path $OutDir "$symbolsName.tar.zst"))) {
     $names.symbols = "$symbolsName.tar.zst"
 }
@@ -77,7 +80,7 @@ try {
     & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $tar -C $work
     if ($LASTEXITCODE -ne 0) { throw "tar failed ($LASTEXITCODE)" }
     Remove-Item -LiteralPath $tar -Force
-    $root = Join-Path $work "reims-runtime-win-x64-$Commit"
+    $root = Join-Path $work "reims-runtime-win-$Arch-$Commit"
 
     # 3. Manifest states what was really built.
     $m = Get-Content -Raw -LiteralPath (Join-Path $root 'manifest.json') | ConvertFrom-Json
@@ -101,20 +104,31 @@ try {
         if ($LASTEXITCODE) { throw 'Cannot decompress symbols package' }
         $members = & (Join-Path $env:SystemRoot 'System32\tar.exe') -tf $symTar
         if ($LASTEXITCODE) { throw 'Cannot list symbols package' }
-        foreach ($rel in 'bin/reims-ctl.exe','bin/reims-util.exe','qemu/bin/qemu-system-x86_64.exe','qemu/bin/qemu-img.exe','qemu/bin/reims-vgpu-compile.exe') {
+        $expectedBins = if ($isArm64) {
+            @('bin/reims-ctl.exe','bin/reims-restore.exe','qemu/bin/qemu-system-aarch64.exe','qemu/bin/qemu-img.exe','qemu/bin/reims-vgpu-compile.exe')
+        } else {
+            @('bin/reims-ctl.exe','bin/reims-util.exe','qemu/bin/qemu-system-x86_64.exe','qemu/bin/qemu-img.exe','qemu/bin/reims-vgpu-compile.exe')
+        }
+        foreach ($rel in $expectedBins) {
             $hash = (Get-FileHash -LiteralPath (Join-Path $root $rel) -Algorithm SHA256).Hash
             if ($hash -ne $m.sha256.$rel) { throw "Manifest hash mismatch for $rel" }
             if ("$symbolsName/$rel.debug" -notin $members) { throw "Missing debug file for $rel" }
         }
-        foreach ($rel in 'qemu/bin/libva.dll','qemu/bin/libva_win32.dll','qemu/bin/vaon12_drv_video.dll','NOTICE.md','MSYS2-PACKAGES.txt') {
+        $requiredMeta = if ($isArm64) {
+            @('NOTICE.md','MSYS2-PACKAGES.txt')
+        } else {
+            @('qemu/bin/libva.dll','qemu/bin/libva_win32.dll','qemu/bin/vaon12_drv_video.dll','NOTICE.md','MSYS2-PACKAGES.txt')
+        }
+        foreach ($rel in $requiredMeta) {
             if (!(Test-Path -LiteralPath (Join-Path $root $rel) -PathType Leaf)) { throw "Missing runtime dependency: $rel" }
         }
-        Write-Host 'PASS  stripped executable hashes, detached debug members and video driver files'
+        Write-Host 'PASS  stripped executable hashes, detached debug members and runtime metadata'
     }
 
     # 4. QEMU runs from the bundle alone and has the reims device.
     $qemuBin = Join-Path $root 'qemu\bin'
-    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $qemuBin 'qemu-system-x86_64.exe'), '-device help')
+    $qemuName = if ($isArm64) { 'qemu-system-aarch64.exe' } else { 'qemu-system-x86_64.exe' }
+    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $qemuBin $qemuName), '-device help')
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -127,13 +141,28 @@ try {
     $err = $errTask.Result
     if ($proc.ExitCode -ne 0) { throw "qemu -device help exited $($proc.ExitCode): $err" }
     if ($out -notmatch 'reims-graphics-pci') { throw "qemu -device help does not list reims-graphics-pci`n$out`n$err" }
-    Write-Host 'PASS  qemu-system-x86_64 -device help lists reims-graphics-pci (no MSYS2 on PATH)'
+    Write-Host "PASS  $qemuName -device help lists reims-graphics-pci (no MSYS2 on PATH)"
+    if ($isArm64) {
+        $mpsi = [Diagnostics.ProcessStartInfo]::new((Join-Path $qemuBin $qemuName), '-machine help')
+        $mpsi.UseShellExecute = $false
+        $mpsi.RedirectStandardOutput = $true
+        $mpsi.RedirectStandardError = $true
+        $mpsi.WorkingDirectory = $qemuBin
+        $mpsi.Environment['PATH'] = $psi.Environment['PATH']
+        $mproc = [Diagnostics.Process]::Start($mpsi)
+        $merrTask = $mproc.StandardError.ReadToEndAsync()
+        $mout = $mproc.StandardOutput.ReadToEnd()
+        if (-not $mproc.WaitForExit(120000)) { $mproc.Kill(); throw 'qemu -machine help timed out' }
+        if ($mproc.ExitCode -ne 0 -or $mout -notmatch 'vmapple') { throw "qemu -machine help does not list vmapple`n$mout`n$($merrTask.Result)" }
+        Write-Host "PASS  $qemuName -machine help lists vmapple"
+    }
     if ($names.symbols) {
         $oldPath = $env:PATH
         $img = Join-Path $qemuBin 'qemu-img.exe'
         try {
             $env:PATH = $psi.Environment['PATH']
-            foreach ($exe in 'reims-ctl.exe','reims-util.exe') {
+            $cliExes = if ($isArm64) { @('reims-ctl.exe','reims-restore.exe') } else { @('reims-ctl.exe','reims-util.exe') }
+            foreach ($exe in $cliExes) {
                 & (Join-Path $root "bin/$exe") --version
                 if ($LASTEXITCODE) { throw "$exe --version failed ($LASTEXITCODE)" }
             }

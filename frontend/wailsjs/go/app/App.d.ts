@@ -75,6 +75,8 @@ export function ExportDiagnostics(arg1:string):Promise<string>;
 
 export function FinishInstall(arg1:string):Promise<void>;
 
+export function FinishVMEACS(arg1:string):Promise<void>;
+
 export function FocusVMWindow(arg1:string):Promise<void>;
 
 export function GetActiveTheme():Promise<plugin.ActiveThemePayload>;

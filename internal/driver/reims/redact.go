@@ -6,18 +6,20 @@ import (
 )
 
 var (
-	reLogMac      = regexp.MustCompile(`(?i)\b(mac[\s:=]+)["']?[0-9a-f]{2}(?::[0-9a-f]{2}){5}["']?`)
-	reLogSerial   = regexp.MustCompile(`(?i)\b(serial[\s:=]+)["']?[A-Z0-9]{8,}["']?`)
-	reLogOSK      = regexp.MustCompile(`(?i)\b(osk=)[^\s,"']+`)
-	reLogBearer   = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{16,}`)
-	reLogTokenKV  = regexp.MustCompile(`(?i)((?:REIMS_TOKEN|"token")\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{16,}(["']?)`)
+	reLogMac     = regexp.MustCompile(`(?i)\b(mac[\s:=]+)["']?[0-9a-f]{2}(?::[0-9a-f]{2}){5}["']?`)
+	reLogSerial  = regexp.MustCompile(`(?i)\b(serial[\s:=]+)["']?[A-Z0-9]{8,}["']?`)
+	reLogECID    = regexp.MustCompile(`(?i)\b(ecid[\s:=]+)["']?(?:0x[0-9a-f]+|\d{6,})["']?`)
+	reLogOSK     = regexp.MustCompile(`(?i)\b(osk=)[^\s,"']+`)
+	reLogBearer  = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{16,}`)
+	reLogTokenKV = regexp.MustCompile(`(?i)((?:REIMS_TOKEN|"token")\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{16,}(["']?)`)
 )
 
-// RedactLogLine removes MAC addresses, SMBIOS serial numbers, SMC OSK keys, and
+// RedactLogLine removes MAC addresses, SMBIOS serial numbers, Apple ECIDs, SMC OSK keys, and
 // Guest Tools Bearer tokens before lines are emitted or exported.
 func RedactLogLine(line string) string {
 	line = reLogMac.ReplaceAllString(line, "${1}[redacted]")
 	line = reLogSerial.ReplaceAllString(line, "${1}[redacted]")
+	line = reLogECID.ReplaceAllString(line, "${1}[redacted]")
 	line = reLogOSK.ReplaceAllString(line, "${1}[redacted]")
 	line = reLogBearer.ReplaceAllString(line, "${1}[redacted]")
 	line = reLogTokenKV.ReplaceAllString(line, "${1}[redacted]${2}")

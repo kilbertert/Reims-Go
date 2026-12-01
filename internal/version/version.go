@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -35,8 +36,42 @@ type Source struct {
 	APIBase   string
 	WebBase   string
 	Repo      string
+	Arch      string // Go arch ("amd64" or "arm64"); defaults to runtime.GOARCH
 	Client    *http.Client
 	Fallbacks []Source
+}
+
+// ExpectedAssetSuffix returns the Windows GUI executable suffix for goarch.
+func ExpectedAssetSuffix(goarch string) string {
+	if strings.EqualFold(strings.TrimSpace(goarch), "arm64") {
+		return "-windows-arm64.exe"
+	}
+	return "-windows-amd64.exe"
+}
+
+func (s Source) effectiveArch() string {
+	if strings.TrimSpace(s.Arch) != "" {
+		return strings.TrimSpace(s.Arch)
+	}
+	return runtime.GOARCH
+}
+
+func matchesArchAsset(lowerName, goarch string) bool {
+	if !strings.HasSuffix(lowerName, ".exe") || strings.Contains(lowerName, "-cli-") {
+		return false
+	}
+	want := ExpectedAssetSuffix(goarch)
+	if strings.HasSuffix(lowerName, want) {
+		return true
+	}
+	// Legacy archless .exe fallback applies only on amd64 when the asset does
+	// not explicitly name another architecture.
+	if !strings.EqualFold(strings.TrimSpace(goarch), "arm64") &&
+		!strings.HasSuffix(lowerName, "-windows-arm64.exe") &&
+		!strings.HasSuffix(lowerName, "-windows-amd64.exe") {
+		return true
+	}
+	return false
 }
 
 func githubSource(client *http.Client) Source {
@@ -193,6 +228,9 @@ func (s Source) CheckUpdate(ctx context.Context, current string) (UpdateInfo, er
 		return info, err
 	}
 	for _, fb := range s.Fallbacks {
+		if fb.Arch == "" {
+			fb.Arch = s.Arch
+		}
 		if fbInfo, fbErr := fb.checkUpdateSingle(ctx, current); fbErr == nil {
 			return fbInfo, nil
 		}
@@ -268,12 +306,13 @@ func (s Source) checkUpdateSingle(ctx context.Context, current string) (UpdateIn
 	if info.PublishedAt == "" {
 		info.PublishedAt = best.CreatedAt
 	}
+	arch := s.effectiveArch()
 	for _, a := range best.Assets {
 		lower := strings.ToLower(a.Name)
 		switch {
 		case a.Name == "SHA256SUMS.txt":
 			info.SumsURL = a.URL
-		case info.DownloadURL == "" && strings.HasSuffix(lower, ".exe") && !strings.Contains(lower, "-cli-"):
+		case info.DownloadURL == "" && matchesArchAsset(lower, arch):
 			info.AssetName = a.Name
 			info.AssetSize = a.Size
 			info.DownloadURL = a.URL

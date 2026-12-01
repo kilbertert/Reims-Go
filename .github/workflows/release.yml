@@ -14,8 +14,16 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: amd64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,6 +49,80 @@ jobs:
           $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
           if (-not $tag.StartsWith('v')) { throw "Release tag must start with 'v', got: $tag" }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build frontend
+        shell: pwsh
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend build
+
+      - name: Go test & vet
+        shell: pwsh
+        run: |
+          go test ./...
+          go vet ./...
+
+      - name: Install Wails CLI
+        shell: pwsh
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+
+      - name: Build Windows ${{ matrix.arch }} binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          $arch = '${{ matrix.arch }}'
+          $dist = 'dist-release'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $verPkg = 'github.com/Nwflower/reims-go/internal/version'
+          # One executable: the window without arguments, command-line mode with a command.
+          $exeName = "reims-go-$tag-windows-$arch.exe"
+          $guiOut = Join-Path $dist $exeName
+          wails build -s -platform "windows/$arch" -trimpath -ldflags "-s -w -X $verPkg.Version=$tag" -o $exeName
+          if ($LASTEXITCODE) { throw "wails build failed ($LASTEXITCODE)" }
+          Copy-Item (Join-Path 'build\bin' $exeName) $guiOut
+          $zipOut = [IO.Path]::ChangeExtension($guiOut, '.zip')
+          Compress-Archive -LiteralPath $guiOut -DestinationPath $zipOut -CompressionLevel Optimal -Force
+
+      - name: Upload ${{ matrix.arch }} artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist-release/*
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
+
+      - name: Resolve version tag
+        shell: pwsh
+        run: |
+          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          if (-not $tag.StartsWith('v')) { throw "Release tag must start with 'v', got: $tag" }
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = @(Get-ChildItem -LiteralPath 'dist-release' -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          })
+          [IO.File]::WriteAllText((Join-Path 'dist-release' 'SHA256SUMS.txt'), ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+          Get-Content (Join-Path 'dist-release' 'SHA256SUMS.txt')
 
       - name: Generate release notes from CHANGELOG.md
         env:
@@ -74,44 +156,6 @@ jobs:
             -OutFile $notesFile
           "RELEASE_NOTES_FILE=$notesFile" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Generated release notes ($((Get-Item -LiteralPath $notesFile).Length) bytes) for $tag"
-
-      - name: Build frontend
-        shell: pwsh
-        run: |
-          pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir frontend build
-
-      - name: Go test & vet
-        shell: pwsh
-        run: |
-          go test ./...
-          go vet ./...
-
-      - name: Install Wails CLI
-        shell: pwsh
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
-
-      - name: Build Windows x64 binary
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $tag = $env:RELEASE_TAG
-          $dist = 'dist-release'
-          New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          $verPkg = 'github.com/Nwflower/reims-go/internal/version'
-          # One executable: the window without arguments, command-line mode with a command.
-          $guiOut = Join-Path $dist "reims-go-$tag-windows-amd64.exe"
-          wails build -s -trimpath -ldflags "-s -w -X $verPkg.Version=$tag" -o "reims-go-$tag-windows-amd64.exe"
-          if ($LASTEXITCODE) { throw "wails build failed ($LASTEXITCODE)" }
-          Copy-Item (Join-Path 'build\bin' "reims-go-$tag-windows-amd64.exe") $guiOut
-          $zipOut = [IO.Path]::ChangeExtension($guiOut, '.zip')
-          Compress-Archive -LiteralPath $guiOut -DestinationPath $zipOut -CompressionLevel Optimal -Force
-          $lines = @(Get-Item -LiteralPath $guiOut, $zipOut | ForEach-Object {
-            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
-            "$h  $($_.Name)"
-          })
-          [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
-          Get-Content (Join-Path $dist 'SHA256SUMS.txt')
 
       - name: Publish GitHub Release
         env:

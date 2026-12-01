@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Pack the sources of the copyleft MSYS2 packages whose DLLs a runtime bundles,
     as a separate release asset.
@@ -29,7 +29,9 @@ param(
     [string]$Msys2     = 'D:\DevTools\msys64',
     [string]$CacheDir  = 'D:\Data\reims-go\releases\msys2-sources-cache',
     [string]$TempRoot  = 'D:\Build\Temp',
-    [string]$Mirror    = 'https://repo.msys2.org/mingw/sources'
+    [string]$Mirror    = 'https://repo.msys2.org/mingw/sources',
+    [ValidateSet('x64', 'arm64')]
+    [string]$Arch      = 'x64'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -116,7 +118,8 @@ foreach ($p in $needed) {
 }
 
 # ── 3. Pack ──────────────────────────────────────────────────
-$name  = "reims-runtime-msys2-src-$Commit"
+$msysLabel = if ($Arch -eq 'arm64') { 'CLANGARM64' } else { 'CLANG64' }
+$name  = if ($Arch -eq 'arm64') { "reims-runtime-msys2-arm64-src-$Commit" } else { "reims-runtime-msys2-src-$Commit" }
 $stage = Join-Path $TempRoot "pack-$name"
 if (Test-Path -LiteralPath $stage) { Remove-Item -Recurse -Force -LiteralPath $stage }
 $dir = Join-Path $stage $name
@@ -129,12 +132,12 @@ foreach ($p in $needed) {
 $rows = foreach ($p in ($packages | Sort-Object Name)) {
     $lic = ($p.Licenses -join '; ') -replace '\|', '/'
     $src = if ($p.Needs) { "``sources/$("$($p.Base)-$($p.Version).src.tar.zst")``" } else { '— (permissive licence; text in the runtime''s licenses/)' }
-    "| ``$($p.Name -replace '^mingw-w64-clang-x86_64-', '')`` | $($p.Version) | $lic | $src |"
+    "| ``$($p.Name -replace '^mingw-w64-clang-(x86_64|aarch64)-', '')`` | $($p.Version) | $lic | $src |"
 }
 Write-Utf8 (Join-Path $dir 'README.md') @"
-# MSYS2 package sources for reims-runtime-win-x64-$Commit
+# MSYS2 package sources for reims-runtime-win-$Arch-$Commit
 
-The runtime's ``qemu/bin`` bundles DLLs from MSYS2 CLANG64 packages. This archive
+The runtime's ``qemu/bin`` bundles DLLs from MSYS2 $msysLabel packages. This archive
 holds, unmodified, the source packages of every one whose licence requires source
 (GPL, LGPL or MPL with no permissive alternative), exactly as MSYS2 publishes them
 at $Mirror, each with its detached signature (``.sig``), checked with gpgv

@@ -31,7 +31,15 @@ func cmdInstaller(cfg *config.Config, loc i18n.Locale, args []string) error {
 
 	switch args[0] {
 	case "list":
-		list, err := c.ListOffline(ctx, stepPrinter())
+		var (
+			list []installer.Release
+			err  error
+		)
+		if c.UseIPSW() {
+			list, err = c.ListIPSW(ctx, stepPrinter())
+		} else {
+			list, err = c.ListOffline(ctx, stepPrinter())
+		}
 		if err != nil {
 			return err
 		}
@@ -46,7 +54,15 @@ func cmdInstaller(cfg *config.Config, loc i18n.Locale, args []string) error {
 			return errors.New("usage: reims-go installer download <version|build|name|latest>")
 		}
 		bar := newProgressLine()
-		res, err := c.DownloadOffline(ctx, args[1], bar.update)
+		var (
+			res *installer.Result
+			err error
+		)
+		if c.UseIPSW() {
+			res, err = c.DownloadIPSW(ctx, args[1], bar.update)
+		} else {
+			res, err = c.DownloadOffline(ctx, args[1], bar.update)
+		}
 		bar.finish()
 		if errors.Is(err, context.Canceled) {
 			fmt.Println(i18n.T(loc, "installer.paused", args[1]))

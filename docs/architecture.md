@@ -1,6 +1,6 @@
 # 系统架构（Architecture）
 
-> 技术栈：**Go + Wails（React / TypeScript）**，面向 Windows x86-64，桌面界面与命令行共用同一份 Go 核心。
+> 技术栈：**Go + Wails（React / TypeScript）**，面向 Windows x86-64 与 Windows ARM64（原生 WHPX 路径当前为**待真机验证**），桌面界面与命令行共用同一份 Go 核心。
 
 ---
 
@@ -60,7 +60,7 @@ flowchart TB
 | `internal/runtime` | 便携运行时拉取（GitHub 主源 + GitCode 国内镜像回退）、原子解压、多版本切换与子进程环境变量构造 |
 | `internal/fetch` | 发布附件下载：HTTP `Range` 续传与按发布页 `SHA256SUMS.txt` 强制校验，运行时安装与应用内更新共用 |
 | `internal/selfupdate` | 应用内更新：把已校验的新版 `reims-go.exe` 换入运行中程序的位置、重新拉起与残留清理 |
-| `internal/installer` | 包装 `reims-util --json` 实现 macOS 离线安装包查询、宿主机直连下载、断点续传、互斥锁保护与缓存清理 |
+| `internal/installer` | 包装 `reims-util --json`（x86-64 离线/在线安装包）与 `reims-restore`（ARM64 UniversalMac IPSW 查询、下载、续传与两阶段 EACS `finish-eacs`）实现安装包与恢复固件管理 |
 | `internal/driver/reims` | `reims-ctl` 与 `qemu-img` 受控子进程包装、输出解析、快照/派生/导入操作、日志与配置脱敏 |
 | `internal/qmp` | QMP 客户端：键盘键入、截屏与 Win10 冷重启监视 |
 | `internal/guesttools` | 本地回环鉴权 HTTP/WebDAV 服务：图文双向剪贴板、共享目录、Windows 盘符只读共享、防休眠开关与 `REIMSTOOLS` 辅助盘生成 |

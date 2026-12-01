@@ -1,0 +1,93 @@
+diff --git a/xtask/src/dist/windows.rs b/xtask/src/dist/windows.rs
+index 322aac1..b0ab0a7 100644
+--- a/xtask/src/dist/windows.rs
++++ b/xtask/src/dist/windows.rs
+@@ -51,13 +51,20 @@ pub const SHARED_LIBRARY_EXTENSION: &str = "dll";
+ 
+ /// The target the library is built for: MinGW's, with LLVM's runtime, which QEMU's Windows build
+ /// links.
++#[cfg(target_arch = "aarch64")]
++pub const TARGET: &str = "aarch64-pc-windows-gnullvm";
++#[cfg(not(target_arch = "aarch64"))]
+ pub const TARGET: &str = "x86_64-pc-windows-gnullvm";
+ 
+-/// LLVM's archiver, symbol lister and object copier, as MSYS2's CLANG64 environment names them.
++/// LLVM's archiver, symbol lister and object copier, as MSYS2's CLANG64 / CLANGARM64 environments
++/// name them.
+ const AR: &str = "llvm-ar";
+ const NM: &str = "llvm-nm";
+ const OBJCOPY: &str = "llvm-objcopy";
+ /// The C compiler driver that links the shared library: the one rustc links [`TARGET`] with.
++#[cfg(target_arch = "aarch64")]
++const CC: &str = "aarch64-w64-mingw32-clang";
++#[cfg(not(target_arch = "aarch64"))]
+ const CC: &str = "x86_64-w64-mingw32-clang";
+ 
+ /// The suffix of every global the archive's objects define but the C API's functions (module
+@@ -271,9 +278,11 @@ mod tests {
+     fn cargo_args_build_the_archive_for_gnullvm_and_print_its_libraries() {
+         assert_eq!(
+             cargo_args(&options(&[], Path::new("t"))).join(" "),
+-            "rustc --profile release -p reims-vgpu-c --lib \
+-             --target x86_64-pc-windows-gnullvm --crate-type staticlib \
+-             -- --print native-static-libs"
++            format!(
++                "rustc --profile release -p reims-vgpu-c --lib \
++                 --target {TARGET} --crate-type staticlib \
++                 -- --print native-static-libs"
++            )
+         );
+     }
+ 
+@@ -284,9 +293,11 @@ mod tests {
+         let mut json = static_libs_args(&o);
+         assert_eq!(
+             json.join(" "),
+-            "rustc --profile dev -p reims-vgpu-c --lib \
+-             --target x86_64-pc-windows-gnullvm --crate-type staticlib \
+-             --message-format json -- --print native-static-libs"
++            format!(
++                "rustc --profile dev -p reims-vgpu-c --lib \
++                 --target {TARGET} --crate-type staticlib \
++                 --message-format json -- --print native-static-libs"
++            )
+         );
+         json.retain(|a| a != "--message-format" && a != "json");
+         assert_eq!(json, cargo_args(&o));
+@@ -302,11 +313,11 @@ mod tests {
+         let root = tmp(name);
+         let target = root.join("target");
+         put(
+-            &target.join("x86_64-pc-windows-gnullvm/release/libreims_vgpu_c.a"),
++            &target.join(format!("{TARGET}/release/libreims_vgpu_c.a")),
+             "archive",
+         );
+         put(
+-            &target.join("x86_64-pc-windows-gnullvm/release/reims-vgpu-compile.exe"),
++            &target.join(format!("{TARGET}/release/reims-vgpu-compile.exe")),
+             "helper",
+         );
+         let header = root.join("reims_vgpu.h");
+@@ -465,7 +476,7 @@ mod tests {
+         assert_eq!(
+             calls[9],
+             format!(
+-                "x86_64-w64-mingw32-clang -shared -o {} {} -Wl,--no-insert-timestamp {} \
++                "{CC} -shared -o {} {} -Wl,--no-insert-timestamp {} \
+                  -lm -lkernel32 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 -lversion \
+                  -luuid -ladvapi32 -lsetupapi -lshell32 -lkernel32 -lntdll -luserenv -lws2_32 \
+                  -ldbghelp -lsynchronization",
+@@ -475,10 +486,10 @@ mod tests {
+             )
+         );
+         assert!(
+-            calls[10].ends_with(
++            calls[10].ends_with(&format!(
+                 " build --profile release -p reims-vgpu-c -p reims-vgpu-vulkan \
+-                 --bin reims-vgpu-compile --target x86_64-pc-windows-gnullvm"
+-            ),
++                 --bin reims-vgpu-compile --target {TARGET}"
++            )),
+             "{}",
+             calls[10]
+         );

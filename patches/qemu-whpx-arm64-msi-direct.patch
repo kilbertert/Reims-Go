@@ -1,0 +1,17 @@
+diff --git a/target/arm/whpx/whpx-all.c b/target/arm/whpx/whpx-all.c
+index 91e4d3f..827b988 100644
+--- a/target/arm/whpx/whpx-all.c
++++ b/target/arm/whpx/whpx-all.c
+@@ -1044,3 +1044,12 @@ error:
+ 
+     return ret;
+ }
++
++bool whpx_send_msi_direct(uint64_t address, uint32_t data)
++{
++    /*
++     * ARM64 WHPX routes MSI-X writes through the emulated arm-gicv2m frame
++     * into whpx_gicv3_set_irq; return false so callers fall back to msix_notify.
++     */
++    return false;
++}

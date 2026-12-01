@@ -2,12 +2,15 @@ package vmstart
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
@@ -114,5 +117,52 @@ func TestWaitForCommitMemoryTimeoutAndCancel(t *testing.T) {
 
 	if !waitForCommitMemory(context.Background(), "8G", time.Second, 5*time.Millisecond, func() (float64, bool) { return 0, false }, nil) {
 		t.Fatal("want true when CommitAvailGB probe is unavailable")
+	}
+}
+
+func TestPrepareArm64EACS(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "isc.pre-eacs"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	var finishedDir string
+	p := &Prep{
+		cfg: config.Config{Locale: i18n.EnUS},
+		log: func(s string) { logs = append(logs, s) },
+		FinishEACS: func(_ context.Context, vmDir string) error {
+			finishedDir = vmDir
+			return os.Remove(filepath.Join(vmDir, "isc.pre-eacs"))
+		},
+	}
+	cur := &reims.VMDetail{
+		Name:      "arm1",
+		Kind:      "arm64 macOS guest (vmapple and Ambrosia, WHPX)",
+		Directory: dir,
+	}
+
+	// First boot: logs/qemu.log absent -> log guidance, do not call FinishEACS.
+	p.Prepare(context.Background(), "arm1", host.Report{}, cur)
+	if finishedDir != "" {
+		t.Fatalf("FinishEACS should not run before first boot, got %q", finishedDir)
+	}
+	if !cur.EACSFirstBootPending || len(logs) == 0 || !strings.Contains(logs[0], "First boot") {
+		t.Fatalf("unexpected first-boot state: pending=%v logs=%v", cur.EACSFirstBootPending, logs)
+	}
+
+	// Second boot: logs/qemu.log present -> auto-run FinishEACS.
+	if err := os.MkdirAll(filepath.Join(dir, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "logs", "qemu.log"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logs = nil
+	p.Prepare(context.Background(), "arm1", host.Report{}, cur)
+	if finishedDir != dir {
+		t.Fatalf("FinishEACS dir = %q, want %q", finishedDir, dir)
+	}
+	if cur.NeedsEACSFinish {
+		t.Fatal("NeedsEACSFinish should be cleared after FinishEACS")
 	}
 }

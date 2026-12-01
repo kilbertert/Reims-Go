@@ -97,12 +97,46 @@ func (r Installed) ReimsUtilPath() string {
 	return filepath.Join(r.Dir, "bin", name)
 }
 
-func (r Installed) QemuPath() string {
+func (r Installed) ReimsRestorePath() string {
+	name := "reims-restore"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(r.Dir, "bin", name)
+}
+
+func (r Installed) QemuAarch64Path() string {
+	name := "qemu-system-aarch64"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(r.Dir, "qemu", "bin", name)
+}
+
+func (r Installed) QemuSystemPathForArch(goarch string) string {
+	if strings.EqualFold(strings.TrimSpace(goarch), "arm64") {
+		return r.QemuAarch64Path()
+	}
 	name := "qemu-system-x86_64"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
 	return filepath.Join(r.Dir, "qemu", "bin", name)
+}
+
+func (r Installed) QemuPath() string {
+	if runtime.GOARCH == "arm64" {
+		return r.QemuAarch64Path()
+	}
+	x64 := r.QemuSystemPathForArch("amd64")
+	if _, err := os.Stat(x64); err == nil {
+		return x64
+	}
+	arm := r.QemuAarch64Path()
+	if _, err := os.Stat(arm); err == nil {
+		return arm
+	}
+	return x64
 }
 
 func (r Installed) QemuImgPath() string {

@@ -1,6 +1,8 @@
 package reims
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -171,5 +173,73 @@ func TestParseShowNonDefaultLines(t *testing.T) {
 	}
 	if d := ParseShow("m0", "m0\n  graphics      reims-vgpu, its own GPU device and macOS drivers\n  stop timeout  30 s\n"); d.Graphics != "reims-vgpu" || d.StopTimeout != 30 {
 		t.Errorf("reims-vgpu / 30 s parsed as %q / %d", d.Graphics, d.StopTimeout)
+	}
+}
+
+func TestArm64CreateAndShow(t *testing.T) {
+	args, err := BuildCreateArgs(CreateOpts{
+		Name:       "arm-mac",
+		SourceMode: "ipsw",
+		IPSW:       "latest",
+		CPUs:       6,
+		Memory:     "8G",
+		DiskSize:   "128G",
+		Graphics:   "reims-vgpu",
+	})
+	if err != nil {
+		t.Fatalf("BuildCreateArgs: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--ipsw latest") {
+		t.Fatalf("missing --ipsw latest: %q", joined)
+	}
+	if strings.Contains(joined, "--macos") || strings.Contains(joined, "--installer") {
+		t.Fatalf("IPSW create must not emit x86 flags: %q", joined)
+	}
+
+	// PostCreateSetOpts must skip disk-controller on IPSW/ARM64 VMs.
+	so, need := PostCreateSetOpts(CreateOpts{Name: "arm-mac", SourceMode: "ipsw", IPSW: "latest"})
+	if !need || so.DiskController != "" || so.Capture == nil || *so.Capture {
+		t.Fatalf("PostCreateSetOpts(ipsw) = %+v, need=%v", so, need)
+	}
+
+	// ParseShow recognizes arm64/vmapple kind and defaults disk controller to virtio.
+	showText := "arm-mac\n" +
+		"  state         stopped\n" +
+		"  kind          arm64 macOS guest (vmapple and Ambrosia, WHPX)\n" +
+		"  directory     D:\\vms\\arm-mac\n" +
+		"  cpus          6\n" +
+		"  memory        8G\n" +
+		"  disk          disk.img (raw)\n" +
+		"  aux           aux.img\n" +
+		"  ecid          0x1234567890abcdef\n" +
+		"  graphics      reims-vgpu, its own GPU device and macOS drivers\n"
+	d := ParseShow("arm-mac", showText)
+	if !d.IsArm64() {
+		t.Fatalf("expected IsArm64()=true, kind=%q", d.Kind)
+	}
+	if d.DiskController != "virtio" {
+		t.Fatalf("DiskController = %q, want virtio", d.DiskController)
+	}
+
+	// PopulateEACSState distinguishes first-boot pending vs finish-eacs needed.
+	dir := t.TempDir()
+	d.Directory = dir
+	if err := os.WriteFile(filepath.Join(dir, "isc.pre-eacs"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	PopulateEACSState(&d)
+	if !d.EACSFirstBootPending || d.NeedsEACSFinish {
+		t.Fatalf("before first boot: pending=%v needsFinish=%v", d.EACSFirstBootPending, d.NeedsEACSFinish)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "logs", "qemu.log"), []byte("booted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	PopulateEACSState(&d)
+	if d.EACSFirstBootPending || !d.NeedsEACSFinish {
+		t.Fatalf("after first boot: pending=%v needsFinish=%v", d.EACSFirstBootPending, d.NeedsEACSFinish)
 	}
 }

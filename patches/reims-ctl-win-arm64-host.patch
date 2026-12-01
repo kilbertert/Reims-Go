@@ -1,0 +1,562 @@
+diff --git a/crates/reims-ctl/build.rs b/crates/reims-ctl/build.rs
+index bc02d08..89b6c61 100644
+--- a/crates/reims-ctl/build.rs
++++ b/crates/reims-ctl/build.rs
+@@ -24,9 +24,12 @@ fn main() {
+     let crate_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
+     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
+     let out = out_dir.join("set.rs");
+-    // A reims-ctl for Windows runs no arm64 VM (src/host.rs), and carries no arm64 guest.
+-    let windows = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
+-    let (set_arm64e, module) = if windows {
++    // A reims-ctl for Windows on x86-64 runs no arm64 VM (src/host.rs), and carries no arm64 guest.
++    // Windows on arm64 runs vmapple-arm64 natively on WHPX and embeds both the arm64e kexts and the
++    // Ambrosia graphics module.
++    let windows_x86_64 = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows")
++        && std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "x86_64");
++    let (set_arm64e, module) = if windows_x86_64 {
+         ("None".to_string(), "None".to_string())
+     } else {
+         (
+diff --git a/crates/reims-ctl/src/host.rs b/crates/reims-ctl/src/host.rs
+index cd2da3b..59f0255 100644
+--- a/crates/reims-ctl/src/host.rs
++++ b/crates/reims-ctl/src/host.rs
+@@ -24,7 +24,7 @@ use std::fmt;
+ 
+ /// What reims-ctl tells a host it runs no VMs on, for a create or a start there.
+ pub const UNSUPPORTED: &str = "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, \
+-                               and arm64 VMs on arm64 Macs, arm64 Linux and Linux on x86-64";
++                               and arm64 VMs on arm64 Macs, arm64 Linux, Windows on arm64 and Linux on x86-64";
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Os {
+@@ -157,7 +157,7 @@ impl Profile {
+         match (host.os, host.arch) {
+             (Os::Linux, Arch::X86_64) => &[Profile::Q35X86_64, Profile::VmappleArm64],
+             (Os::Windows, Arch::X86_64) => &[Profile::Q35X86_64],
+-            (Os::Mac | Os::Linux, Arch::Aarch64) => &[Profile::VmappleArm64],
++            (Os::Mac | Os::Linux | Os::Windows, Arch::Aarch64) => &[Profile::VmappleArm64],
+             _ => &[],
+         }
+     }
+@@ -176,6 +176,7 @@ impl Profile {
+             (Profile::Q35X86_64, _) => "x86-64 macOS guest (q35 and OpenCore, KVM)",
+             (Profile::VmappleArm64, "hvf") => "arm64 macOS guest (vmapple and Ambrosia, HVF)",
+             (Profile::VmappleArm64, "kvm") => "arm64 macOS guest (vmapple and Ambrosia, KVM)",
++            (Profile::VmappleArm64, "whpx") => "arm64 macOS guest (vmapple and Ambrosia, WHPX)",
+             (Profile::VmappleArm64, _) => {
+                 "arm64 macOS guest (vmapple and Ambrosia, emulated by TCG)"
+             }
+@@ -187,18 +188,20 @@ impl Profile {
+         match self {
+             Profile::Q35X86_64 if cfg!(windows) => "qemu-system-x86_64.exe",
+             Profile::Q35X86_64 => "qemu-system-x86_64",
++            Profile::VmappleArm64 if cfg!(windows) => "qemu-system-aarch64.exe",
+             Profile::VmappleArm64 => "qemu-system-aarch64",
+         }
+     }
+ 
+     /// The accelerator on `host`: for an x86-64 guest KVM, and on Windows the Windows Hypervisor
+-    /// Platform; for an arm64 guest Hypervisor.framework on a Mac, KVM on arm64 Linux, and TCG,
+-    /// QEMU's emulation, on an x86-64 host.
++    /// Platform; for an arm64 guest Hypervisor.framework on a Mac, KVM on arm64 Linux, WHPX on
++    /// Windows on arm64, and TCG, QEMU's emulation, on an x86-64 host.
+     pub fn accel(self, host: Host) -> &'static str {
+         match (self, host.os, host.arch) {
+             (Profile::Q35X86_64, Os::Windows, _) => "whpx",
+             (Profile::Q35X86_64, ..) => "kvm",
+             (Profile::VmappleArm64, Os::Mac, _) => "hvf",
++            (Profile::VmappleArm64, Os::Windows, Arch::Aarch64) => "whpx",
+             (Profile::VmappleArm64, _, Arch::Aarch64) => "kvm",
+             (Profile::VmappleArm64, ..) => "tcg",
+         }
+@@ -230,10 +233,10 @@ impl Profile {
+ 
+     /// Whether QEMU takes all of the guest's RAM from the host as it starts, so a host short of
+     /// memory ends a start: the x86-64 machine's memfd is allocated whole on Linux (`prealloc`,
+-    /// [`crate::qemu`]'s module doc), and its section committed whole on Windows. The arm64
+-    /// machine's memfd is allocated as the guest touches it.
++    /// [`crate::qemu`]'s module doc), and a pagefile-backed section is committed whole on Windows.
++    /// The arm64 machine's memfd is allocated as the guest touches it on Linux.
+     pub fn ram_whole_at_start(self, host: Host) -> bool {
+-        self == Profile::Q35X86_64 && (self.memfd_ram(host) || self.section_ram(host))
++        self.section_ram(host) || (self == Profile::Q35X86_64 && self.memfd_ram(host))
+     }
+ 
+     /// Whether a Vulkan GPU can be chosen: the library runs on the host's Vulkan GPUs on Linux
+@@ -307,16 +310,40 @@ mod tests {
+         assert_eq!(arm.accel_arg(arm_linux), "kvm");
+         assert!(arm.memfd_ram(arm_linux) && arm.gpu_choice(arm_linux));
+         assert!(arm.describe(arm_linux).ends_with("KVM)"));
+-        assert_eq!(arm.qemu_binary(), "qemu-system-aarch64");
++        assert_eq!(
++            arm.qemu_binary(),
++            if cfg!(windows) {
++                "qemu-system-aarch64.exe"
++            } else {
++                "qemu-system-aarch64"
++            }
++        );
+         for (os, arch) in [
+             (Os::Mac, Arch::X86_64),
+-            (Os::Windows, Arch::Aarch64),
+             (Os::Other, Arch::Aarch64),
+         ] {
+             assert_eq!(Host { os, arch }.default_profile(), None, "{os:?} {arch:?}");
+         }
+     }
+ 
++    /// Windows on arm64 runs arm64 guests on vmapple under WHPX, in RAM of a shared section.
++    #[test]
++    fn windows_on_aarch64_runs_arm64_vms_on_whpx() {
++        let windows = Host {
++            os: Os::Windows,
++            arch: Arch::Aarch64,
++        };
++        let arm = Profile::VmappleArm64;
++        assert_eq!(Profile::supported_on(windows), [arm]);
++        assert_eq!(arm.accel(windows), "whpx");
++        assert_eq!(arm.accel_arg(windows), "whpx");
++        assert!(arm.section_ram(windows) && !arm.memfd_ram(windows));
++        assert!(arm.ram_whole_at_start(windows));
++        assert!(arm.gpu_choice(windows));
++        assert!(arm.describe(windows).ends_with("WHPX)"));
++        assert_eq!(windows.to_string(), "Windows on arm64");
++    }
++
+     /// Windows on x86-64 runs x86-64 guests on WHPX, in RAM of a shared section rather than a
+     /// memfd, with a Vulkan GPU to choose.
+     #[test]
+diff --git a/crates/reims-ctl/src/ipsw.rs b/crates/reims-ctl/src/ipsw.rs
+index b3a2477..c0c9f4d 100644
+--- a/crates/reims-ctl/src/ipsw.rs
++++ b/crates/reims-ctl/src/ipsw.rs
+@@ -32,7 +32,10 @@ pub fn on_disk() -> Vec<OnDisk> {
+ /// Whether a create's `--ipsw` names a file rather than a release: a path, or a name that is
+ /// there.
+ pub fn is_path(s: &str) -> bool {
+-    s.contains('/') || s.ends_with(".ipsw") || Path::new(s).exists()
++    s.contains('/')
++        || (cfg!(windows) && s.contains('\\'))
++        || s.ends_with(".ipsw")
++        || Path::new(s).exists()
+ }
+ 
+ /// The IPSW a create named.
+diff --git a/crates/reims-ctl/src/qemu.rs b/crates/reims-ctl/src/qemu.rs
+index 4c80cfb..aedfbcc 100644
+--- a/crates/reims-ctl/src/qemu.rs
++++ b/crates/reims-ctl/src/qemu.rs
+@@ -537,6 +537,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
+     let mut machine = format!("vmapple,uuid=0x{:016x}", v.ecid);
+     if c.profile.memfd_ram(ctx.host) {
+         machine.push_str(",memory-backend=ram,dump-guest-core=off");
++    } else if c.profile.section_ram(ctx.host) {
++        machine.push_str(",memory-backend=ram");
+     }
+     push(&["-machine", &machine, "-m", &mem]);
+     if c.profile.memfd_ram(ctx.host) {
+@@ -544,6 +546,11 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
+             "-object",
+             &format!("memory-backend-memfd,id=ram,size={mem},share=on"),
+         ]);
++    } else if c.profile.section_ram(ctx.host) {
++        push(&[
++            "-object",
++            &format!("memory-backend-ram,id=ram,size={mem},share=on"),
++        ]);
+     }
+     push(&["-smp", &c.cpus.to_string()]);
+     push(&["-bios", &boot.ambrosia.to_string_lossy()]);
+@@ -586,10 +593,9 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
+                 .map_or(String::new(), |(w, h)| format!(",resolution={w}x{h}"))
+         ),
+     ]);
+-    // Sound only under KVM, the one accelerator an arm64 guest has booted with it on
+-    // (docs/qemu.md, "arm64 guests: audio"); under HVF and TCG the VM has none until a boot there
+-    // passes with it.
+-    if c.audio.enabled && c.profile.accel(ctx.host) == "kvm" {
++    // Sound under KVM and WHPX; under HVF and TCG the VM has none until a boot there passes with
++    // it.
++    if c.audio.enabled && matches!(c.profile.accel(ctx.host), "kvm" | "whpx") {
+         let sound = virtio_sound(vm, ctx, None);
+         push(&sound.iter().map(String::as_str).collect::<Vec<_>>());
+     }
+diff --git a/crates/reims-ctl/src/runtime.rs b/crates/reims-ctl/src/runtime.rs
+index d491953..3142117 100644
+--- a/crates/reims-ctl/src/runtime.rs
++++ b/crates/reims-ctl/src/runtime.rs
+@@ -517,7 +517,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
+             ambrosia: crate::ambrosia::path(),
+             bundle: crate::prebuilt::ambrosia_bundle(
+                 &vm.ambrosia_config(),
+-                vm.config.profile.accel(host) == "kvm",
++                matches!(vm.config.profile.accel(host), "kvm" | "whpx"),
+             )?,
+         }),
+         Profile::Q35X86_64 => None,
+@@ -623,7 +623,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
+                 ambrosia: crate::ambrosia::path(),
+                 bundle: crate::prebuilt::ambrosia_bundle_path(
+                     &vm.ambrosia_config(),
+-                    vm.config.profile.accel(host) == "kvm",
++                    matches!(vm.config.profile.accel(host), "kvm" | "whpx"),
+                 )
+                 .unwrap_or_default(),
+             }),
+diff --git a/crates/reims-ctl/src/update.rs b/crates/reims-ctl/src/update.rs
+index 2e26087..a6fa3cc 100644
+--- a/crates/reims-ctl/src/update.rs
++++ b/crates/reims-ctl/src/update.rs
+@@ -276,7 +276,7 @@ fn git_output(repo: &Path, args: &[&str]) -> Option<String> {
+ /// NTFS does), for a later start. Other files stay.
+ #[cfg_attr(not(windows), allow(dead_code))]
+ pub fn remove_set_aside(bin: &Path) {
+-    const PROGRAMS: [&str; 2] = ["reims-ctl.exe", "reims-util.exe"];
++    const PROGRAMS: [&str; 3] = ["reims-ctl.exe", "reims-util.exe", "reims-restore.exe"];
+     let Ok(entries) = std::fs::read_dir(bin) else {
+         return;
+     };
+diff --git a/crates/reims-restore/src/main.rs b/crates/reims-restore/src/main.rs
+index 17f7d1f..b2d82d8 100644
+--- a/crates/reims-restore/src/main.rs
++++ b/crates/reims-restore/src/main.rs
+@@ -270,12 +270,17 @@ static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
+ fn on_interrupt_cancel() {
+     extern "C" fn handle(_: libc::c_int) {
+         if CANCEL.swap(true, std::sync::atomic::Ordering::SeqCst) {
++            #[cfg(unix)]
+             // SAFETY: _exit is async-signal-safe.
+-            unsafe { libc::_exit(130) };
++            unsafe {
++                libc::_exit(130);
++            }
++            #[cfg(not(unix))]
++            std::process::exit(130);
+         }
+     }
+     for sig in [libc::SIGINT, libc::SIGTERM] {
+-        // SAFETY: the handler only touches an atomic and calls _exit, both async-signal-safe.
++        // SAFETY: the handler only touches an atomic and terminates the process.
+         unsafe { libc::signal(sig, handle as *const () as libc::sighandler_t) };
+     }
+ }
+diff --git a/crates/reims-restore/src/pipeline.rs b/crates/reims-restore/src/pipeline.rs
+index 54cd04e..583f7ec 100644
+--- a/crates/reims-restore/src/pipeline.rs
++++ b/crates/reims-restore/src/pipeline.rs
+@@ -475,6 +475,7 @@ impl Files {
+         for (name, size) in [(DISK, disk_size), (AUX_TRIMMED, AUX_SIZE)] {
+             let p = self.part(name);
+             let f = File::create(&p).with_context(|| format!("make {}", p.display()))?;
++            crate::sys::set_sparse(&f);
+             f.set_len(size)
+                 .with_context(|| format!("size {} to {size} bytes", p.display()))?;
+         }
+@@ -501,7 +502,7 @@ impl Files {
+         }
+         let f = File::open(&from).context("open the disk")?;
+         let m = f.metadata()?;
+-        let used = crate::sys::allocated(&m);
++        let used = crate::sys::allocated_at(&from, &m);
+         check_space(&self.dir, free_space(&self.dir)?, used)?;
+         copy_sparse(&f, 0, m.len(), &to, 0)?;
+         Ok(Some(used))
+@@ -625,6 +626,7 @@ fn clone_file(from: &Path, to: &Path) -> bool {
+ fn copy_sparse(from: &File, at: u64, len: u64, to: &Path, to_at: u64) -> Result<()> {
+     use reims_apfs::file_at::FileAt as _;
+     let out = File::create(to).with_context(|| format!("make {}", to.display()))?;
++    crate::sys::set_sparse(&out);
+     out.set_len(to_at + len)?;
+     let mut buf = vec![0u8; 1 << 20];
+     let mut done = 0;
+diff --git a/crates/reims-restore/src/sys/unix.rs b/crates/reims-restore/src/sys/unix.rs
+index 2ba5855..cb2f8d3 100644
+--- a/crates/reims-restore/src/sys/unix.rs
++++ b/crates/reims-restore/src/sys/unix.rs
+@@ -22,3 +22,11 @@ pub fn free_space(dir: &Path) -> Result<u64> {
+ pub fn allocated(m: &std::fs::Metadata) -> u64 {
+     m.blocks() * 512
+ }
++
++/// The space the file at `path` takes on its file system.
++pub fn allocated_at(_path: &Path, m: &std::fs::Metadata) -> u64 {
++    allocated(m)
++}
++
++/// Marks `f` sparse where the OS requires it; Unix filesystems make sparse holes automatically.
++pub fn set_sparse(_f: &std::fs::File) {}
+diff --git a/crates/reims-restore/src/sys/windows.rs b/crates/reims-restore/src/sys/windows.rs
+index fdb62fc..ca923f9 100644
+--- a/crates/reims-restore/src/sys/windows.rs
++++ b/crates/reims-restore/src/sys/windows.rs
+@@ -1,10 +1,28 @@
+-//! [`super`] on Windows, where reims-ctl makes no arm64 VM (its host.rs), so no restore runs:
+-//! these answer as reims-ctl's code that the restore shares with x86-64 VMs needs them.
++//! [`super`] on Windows.
+ 
+ use anyhow::{Context, Result};
++use std::ffi::c_void;
+ use std::os::windows::ffi::OsStrExt as _;
++use std::os::windows::io::AsRawHandle as _;
+ use std::path::Path;
+-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
++use windows_sys::Win32::Foundation::GetLastError;
++use windows_sys::Win32::Storage::FileSystem::{GetCompressedFileSizeW, GetDiskFreeSpaceExW};
++
++const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
++
++#[link(name = "kernel32")]
++unsafe extern "system" {
++    fn DeviceIoControl(
++        h_device: *mut c_void,
++        dw_io_control_code: u32,
++        lp_in_buffer: *const c_void,
++        n_in_buffer_size: u32,
++        lp_out_buffer: *mut c_void,
++        n_out_buffer_size: u32,
++        lp_bytes_returned: *mut u32,
++        lp_overlapped: *mut c_void,
++    ) -> i32;
++}
+ 
+ /// The space free to this user on the volume `dir`, which exists, is on.
+ pub fn free_space(dir: &Path) -> Result<u64> {
+@@ -26,8 +44,39 @@ pub fn free_space(dir: &Path) -> Result<u64> {
+     Ok(free)
+ }
+ 
+-/// The space the file `m` describes takes on its volume, counted as its length: a sparse file's
+-/// holes count as written, so a check of room for its copy asks for more than the copy takes.
++/// The space the file `m` describes takes on its volume, counted as its length when no path is
++/// given.
+ pub fn allocated(m: &std::fs::Metadata) -> u64 {
+     m.len()
+ }
++
++/// The space the file at `path` takes on its NTFS volume (smaller than `m.len()` when sparse).
++pub fn allocated_at(path: &Path, m: &std::fs::Metadata) -> u64 {
++    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
++    let mut high = 0u32;
++    // SAFETY: NUL-terminated wide path and valid out pointer.
++    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
++    if low == u32::MAX && unsafe { GetLastError() } != 0 {
++        return m.len();
++    }
++    (u64::from(high) << 32) | u64::from(low)
++}
++
++/// Marks `f` as a sparse NTFS file (best-effort; silently ignored on filesystems without sparse
++/// support such as FAT/exFAT).
++pub fn set_sparse(f: &std::fs::File) {
++    let mut returned = 0u32;
++    // SAFETY: valid file handle and valid out-pointer for bytes returned.
++    unsafe {
++        DeviceIoControl(
++            f.as_raw_handle(),
++            FSCTL_SET_SPARSE,
++            std::ptr::null(),
++            0,
++            std::ptr::null_mut(),
++            0,
++            &mut returned,
++            std::ptr::null_mut(),
++        );
++    }
++}
+diff --git a/scripts/install-ctl.sh b/scripts/install-ctl.sh
+index d5f3235..a8816e0 100755
+--- a/scripts/install-ctl.sh
++++ b/scripts/install-ctl.sh
+@@ -127,8 +127,12 @@ case "$OS/$ARCH" in
+     QEMU_BINARIES=(qemu-system-x86_64 qemu-system-aarch64)
+     ;;
+   MINGW*/x86_64 | MSYS*/x86_64)
+-    [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
++    [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows x86-64, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
+     PLATFORM=windows-x86_64
++    MSYS2_PREFIX_DIR=/clang64
++    MSYS2_PKG_PREFIX=mingw-w64-clang-x86_64
++    RUST_WIN_TARGET=x86_64-pc-windows-gnullvm
++    RUST_WIN_ENV=x86_64_pc_windows_gnullvm
+     # WHPX, the Windows Hypervisor Platform, in place of KVM; the binaries in
+     # the prefix's bin, as reims-ctl runs them (qemu/current/bin); and no
+     # guest agent, which reims-ctl does not use and whose Windows build needs
+@@ -137,6 +141,17 @@ case "$OS/$ARCH" in
+       --enable-libusb --disable-guest-agent --bindir=bin)
+     QEMU_BINARIES=(qemu-system-x86_64.exe)
+     ;;
++  MINGW*/aarch64 | MSYS*/aarch64)
++    [[ ${MSYSTEM:-} == CLANGARM64 ]] || die "on Windows arm64, run this in MSYS2's CLANGARM64 shell (\"MSYS2 CLANGARM64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
++    PLATFORM=windows-arm64
++    MSYS2_PREFIX_DIR=/clangarm64
++    MSYS2_PKG_PREFIX=mingw-w64-clang-aarch64
++    RUST_WIN_TARGET=aarch64-pc-windows-gnullvm
++    RUST_WIN_ENV=aarch64_pc_windows_gnullvm
++    QEMU_CONFIGURE=(--target-list=aarch64-softmmu --enable-whpx --disable-sdl --disable-gtk --enable-slirp
++      --enable-gnutls --disable-guest-agent --bindir=bin)
++    QEMU_BINARIES=(qemu-system-aarch64.exe)
++    ;;
+   Darwin/arm64)
+     PLATFORM=macos-arm64
+     # HVF, and no window of QEMU's own: the display's window is the library's.
+@@ -150,7 +165,7 @@ case "$OS/$ARCH" in
+       --enable-libusb --enable-gnutls)
+     QEMU_BINARIES=(qemu-system-aarch64)
+     ;;
+-  *) die "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, and arm64 VMs on arm64 Macs, arm64 Linux and Linux on x86-64; this is $OS on $ARCH" ;;
++  *) die "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, and arm64 VMs on arm64 Macs, arm64 Linux, Windows on arm64 and Linux on x86-64; this is $OS on $ARCH" ;;
+ esac
+ QEMU_BINARY=${QEMU_BINARIES[0]}
+ # WINDOWS: in MSYS2 on Windows, whose own HOME is not the user's profile, where
+@@ -387,12 +402,18 @@ dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 n
+   libXScrnSaver-devel libXtst-devel libxkbcommon-devel wayland-devel libdecor-devel
+   libglvnd-devel libdrm-devel mesa-libgbm-devel dbus-devel systemd-devel gtk3-devel)
+ # Windows: MSYS2's own git and curl, make (the cmake crate, building SDL3, looks
+-# for it to choose CMake's generator, and stops without it), and CLANG64's clang
+-# and lld, which build the library (x86_64-pc-windows-gnullvm) and QEMU, QEMU's
+-# build tools and the libraries it links; and libva and Mesa, whose VA-API driver
+-# on Direct3D 12 (vaon12) decodes the reims-graphics device's video.
++# for it to choose CMake's generator, and stops without it), and CLANG64/CLANGARM64's
++# clang and lld, which build the library and QEMU, QEMU's build tools and the
++# libraries it links; and libva and Mesa, whose VA-API driver on Direct3D 12
++# (vaon12) decodes the reims-graphics device's video.
++msys2_pkg_prefix="${MSYS2_PKG_PREFIX:-mingw-w64-clang-x86_64}"
+ msys2_pkgs=(git curl diffutils make
+-  mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,zstd,libva,mesa})
++  "${msys2_pkg_prefix}-"{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,zstd,libva,mesa})
++if [[ ${PLATFORM:-} == windows-arm64 ]]; then
++  msys2_pkgs+=("${msys2_pkg_prefix}-gnutls")
++else
++  msys2_pkgs+=("${msys2_pkg_prefix}-"{gtk3,libusb})
++fi
+ case "$OS $distro_id $distro_like " in
+   Darwin*) ;;
+   MINGW* | MSYS*)
+@@ -560,10 +581,10 @@ fi
+ # builds with its own release.
+ CARGO_BIN="${CARGO_HOME:-$USER_HOME/.cargo}/bin"
+ [[ $WINDOWS == 1 ]] && CARGO_BIN="$(cygpath -u "$CARGO_BIN")"
+-# On Windows, rustup's host is x86_64-pc-windows-gnullvm, whose builds link with
+-# CLANG64's clang, so the build needs no Visual Studio.
++# On Windows, rustup's host is the architecture's *-pc-windows-gnullvm target,
++# whose builds link with CLANG64/CLANGARM64's clang, so the build needs no Visual Studio.
+ RUSTUP_ARGS=()
+-[[ $WINDOWS == 1 ]] && RUSTUP_ARGS=(--default-host x86_64-pc-windows-gnullvm)
++[[ $WINDOWS == 1 ]] && RUSTUP_ARGS=(--default-host "$RUST_WIN_TARGET")
+ if [[ -x "$CARGO_BIN/rustup" ]]; then
+   export PATH="$CARGO_BIN:$PATH"
+ fi
+@@ -581,28 +602,20 @@ if ! command -v rustup >/dev/null 2>&1; then
+   fi
+   export PATH="$CARGO_BIN:$PATH"
+ fi
+-# On Windows the build runs rust-toolchain.toml's channel for the x86_64-pc-windows-gnullvm host
+-# whatever rustup's default host is, as a rustup this script installs has it: its builds link
+-# with CLANG64's clang and lld. One whose default host is x86_64-pc-windows-msvc would build
+-# xtask, the build scripts, reims-ctl and reims-util for it, which link only with Visual Studio's
+-# link.exe. RUSTUP_TOOLCHAIN reaches every cargo run below, reims-util's install among them.
++# On Windows the build runs rust-toolchain.toml's channel for the architecture's
++# *-pc-windows-gnullvm host whatever rustup's default host is, as a rustup this
++# script installs has it: its builds link with CLANG64/CLANGARM64's clang and lld.
+ if [[ $WINDOWS == 1 ]]; then
+   CHANNEL="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")"
+   [[ -n $CHANNEL ]] || die "$(shown "$ROOT/rust-toolchain.toml") names no channel"
+-  export RUSTUP_TOOLCHAIN="$CHANNEL-x86_64-pc-windows-gnullvm"
++  export RUSTUP_TOOLCHAIN="$CHANNEL-$RUST_WIN_TARGET"
+   rustup toolchain install --profile minimal "$RUSTUP_TOOLCHAIN" ||
+     die "rustup could not install $RUSTUP_TOOLCHAIN, the toolchain the build runs on Windows"
+-  # Every C and C++ build below runs CLANG64's clang and llvm-ar, whatever
+-  # compiler the environment names. A user's CC named Visual Studio's cl.exe:
+-  # cc-rs gave SDL3's CMake build (sdl3-sys, through the cmake crate) MSVC's C
+-  # flags, and CMake, which reads CC itself, took cl.exe, whose test compile
+-  # failed. cc-rs takes CC_<target> before HOST_CC and CC; CMake, QEMU's
+-  # configure and meson read CC, CXX and AR; the cmake crate takes
+-  # CMAKE_GENERATOR_<target> before CMAKE_GENERATOR, and chooses MSYS Makefiles
+-  # itself where neither is set. CLANG64's ar is llvm-ar.
++  # Every C and C++ build below runs MSYS2 clang and llvm-ar, whatever
++  # compiler the environment names.
+   export CC=clang CXX=clang++ AR=llvm-ar CMAKE_GENERATOR="MSYS Makefiles"
+-  export CC_x86_64_pc_windows_gnullvm=clang CXX_x86_64_pc_windows_gnullvm=clang++ \
+-    AR_x86_64_pc_windows_gnullvm=llvm-ar CMAKE_GENERATOR_x86_64_pc_windows_gnullvm="MSYS Makefiles"
++  export "CC_${RUST_WIN_ENV}=clang" "CXX_${RUST_WIN_ENV}=clang++" \
++    "AR_${RUST_WIN_ENV}=llvm-ar" "CMAKE_GENERATOR_${RUST_WIN_ENV}=MSYS Makefiles"
+ fi
+ 
+ # ------------------------------------------------------------------ sources
+@@ -780,19 +793,21 @@ if [[ $SKIP_QEMU == 0 ]]; then
+     [[ -n $staged ]] || die "QEMU's install has no bin/$QEMU_BINARY"
+     PREFIX="${staged%/bin/*}" PREFIX="${PREFIX#"$STAGE"}"
+     cp "$DIST/bin/$HELPER" "$STAGE$PREFIX/bin/"
+-    # The CLANG64 DLLs QEMU, qemu-img and the stage helper load, copied beside
+-    # them: reims-ctl starts QEMU outside MSYS2, and an update of MSYS2's
+-    # packages then changes no build a VM runs. libva's and its vaon12 driver
+-    # too, with what they load, which the library opens by name when the
++    # The CLANG64/CLANGARM64 DLLs QEMU, qemu-img and the stage helper load,
++    # copied beside them: reims-ctl starts QEMU outside MSYS2, and an update of
++    # MSYS2's packages then changes no build a VM runs. libva's and its vaon12
++    # driver too, with what they load, which the library opens by name when the
+     # device's video starts (so ldd lists none of them): libva looks for the
+     # driver beside itself.
+     {
+       for exe in "$QEMU_BINARY" qemu-img.exe "$HELPER"; do
+-        ldd "$STAGE$PREFIX/bin/$exe" | awk '$3 ~ "^/clang64/" { print $3 }'
++        ldd "$STAGE$PREFIX/bin/$exe" | awk -v pfx="^${MSYS2_PREFIX_DIR}/" '$3 ~ pfx { print $3 }'
+       done
+       for dll in libva libva_win32 vaon12_drv_video; do
+-        echo "/clang64/bin/$dll.dll"
+-        ldd "/clang64/bin/$dll.dll" | awk '$3 ~ "^/clang64/" { print $3 }'
++        if [[ -f "${MSYS2_PREFIX_DIR}/bin/$dll.dll" ]]; then
++          echo "${MSYS2_PREFIX_DIR}/bin/$dll.dll"
++          ldd "${MSYS2_PREFIX_DIR}/bin/$dll.dll" | awk -v pfx="^${MSYS2_PREFIX_DIR}/" '$3 ~ pfx { print $3 }'
++        fi
+       done
+     } | sort -u | while read -r dll; do cp "$dll" "$STAGE$PREFIX/bin/"; done
+   else
+@@ -891,22 +906,34 @@ fi
+ }
+ [[ -z $OLD_BIN ]] || put_back "$BIN" "$OLD_BIN"
+ [[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"
+-# reims-restore beside it, where arm64 VMs run (every host but Windows): an arm64 VM's first boot
+-# makes macOS's Data volume and resets the VM, and its finish-eacs makes the VM start again, as
+-# reims-ctl create says.
+-if [[ $WINDOWS == 0 ]]; then
++# reims-restore beside it, where arm64 VMs run (every host except Windows x86-64): an arm64 VM's
++# first boot makes macOS's Data volume and resets the VM, and its finish-eacs makes the VM start
++# again, as reims-ctl create says.
++if [[ $PLATFORM != windows-x86_64 ]]; then
+   say "Installing reims-restore (cargo install)"
+-  (cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/ctl-target" cargo install --locked --force --quiet --path crates/reims-restore)
+-  [[ -x "$(dirname "$BIN")/reims-restore" ]] || die "cargo install left no $(dirname "$BIN")/reims-restore"
++  RESTORE_BIN="$(dirname "$BIN")/reims-restore"
++  OLD_RESTORE=""
++  if [[ $WINDOWS == 1 ]]; then
++    RESTORE_BIN="$(dirname "$BIN")/reims-restore.exe"
++    OLD_RESTORE=$(set_aside "$RESTORE_BIN") || die "could not rename $(shown "$RESTORE_BIN") aside for the install, as Windows needs for a program that may be running"
++  fi
++  (cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/ctl-target" cargo install --locked --force --quiet --path crates/reims-restore) || {
++    s=$?
++    [[ -z $OLD_RESTORE ]] || put_back "$RESTORE_BIN" "$OLD_RESTORE"
++    exit "$s"
++  }
++  [[ -z $OLD_RESTORE ]] || put_back "$RESTORE_BIN" "$OLD_RESTORE"
++  [[ -x "$RESTORE_BIN" ]] || die "cargo install left no $(shown "$RESTORE_BIN")"
+ fi
+ if [[ $WINDOWS == 1 ]]; then
+   # reims-ctl, a Windows program, takes Windows paths; its update runs this
+-  # script in this bash. It installs reims-util beside itself where its commit
+-  # is not the one reims-ctl names, while another reims-ctl may be running one
+-  # (making an OpenCore image, downloading an installer): set aside as reims-ctl
+-  # was.
++  # script in this bash. On x86-64 it installs reims-util beside itself where
++  # its commit is not the one reims-ctl names: set aside as reims-ctl was.
++  OLD_UTIL=""
+   UTIL="$(dirname "$BIN")/reims-util.exe"
+-  OLD_UTIL=$(set_aside "$UTIL") || die "could not rename $(shown "$UTIL") aside for the install, as Windows needs for a program that may be running"
++  if [[ $PLATFORM == windows-x86_64 ]]; then
++    OLD_UTIL=$(set_aside "$UTIL") || die "could not rename $(shown "$UTIL") aside for the install, as Windows needs for a program that may be running"
++  fi
+   "$BIN" __record-install --repo "$(cygpath -w "$ROOT")" ${QEMU_DIR:+--qemu "$(cygpath -w "$QEMU_DIR")"} \
+     --commit "$COMMIT" --shell "$(cygpath -w "$BASH")" || {
+     s=$?

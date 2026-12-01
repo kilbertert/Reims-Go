@@ -20,10 +20,14 @@
 | [`reims-vgpu-cargo-lock.patch`](reims-vgpu-cargo-lock.patch) | `reims-vgpu` (`Cargo.lock`) | 补齐 `metal2vulkan` 三个 crate 的 `source` 锁定信息，使源码包与实际 Cargo 构建逐字节一致 | 仅用于构建可复现；上游补齐 `Cargo.lock` 后删除 |
 | [`reims-vgpu-win32-unicode-input.patch`](reims-vgpu-win32-unicode-input.patch) | `reims-vgpu` (`crates/reims-vgpu-window`) | 通过 `SDL_SetWindowsMessageHook` 在设置 `REIMS_GO_INPUT_URL`（仅限 `127.0.0.1`）时转发非物理按键的 `WM_CHAR`/`WM_UNICHAR`/`WM_IME_CHAR`，解决 Windows IME 与中文输入被吞 | 待编入 `alpha` 冒烟验证后提 PR |
 | [`reims-ctl-win32-random-bytes.patch`](reims-ctl-win32-random-bytes.patch) | `reims-vgpu` (`crates/reims-ctl/src/vm.rs`) | 修复 Windows 下打不开 `/dev/urandom` 时回退到低熵时间戳种子的缺陷，改用标准库 `RandomState`（底层调用 `ProcessPrng`）生成 MAC/ROM 随机字节 | `git apply --check` 通过；待编入 `alpha` 验证后提 PR |
+| [`reims-vgpu-win-arm64-dist.patch`](reims-vgpu-win-arm64-dist.patch) | `reims-vgpu` (`xtask/src/dist/windows.rs`) | 使 `cargo xtask dist` 在 Windows ARM64（MSYS2 `CLANGARM64`）上自动切换 `aarch64-pc-windows-gnullvm` 与 `aarch64-w64-mingw32-clang` | `git apply --check` 通过；待 `windows-11-arm` 构建与真机验证 |
+| [`reims-ctl-win-arm64-host.patch`](reims-ctl-win-arm64-host.patch) | `reims-vgpu` (`crates/reims-ctl`, `crates/reims-restore`, `scripts/install-ctl.sh`) | 启用 Windows ARM64 原生 `vmapple-arm64` + WHPX 宿主支持（嵌入 `SET_ARM64E` 与 `ReimsGraphics.elf`、`memory-backend-ram,share=on`、Ambrosia `kvm.plist`、Windows 路径识别、`reims-restore.exe` 与 `CLANGARM64` 构建脚本） | `git apply --check` 通过；待 `windows-11-arm` 构建与真机验证 |
 | [`qemu-whpx-win10-compat.patch`](qemu-whpx-win10-compat.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 修复 Windows 10 19045 上两处 WHPX 必现崩溃（探测 TSC deadline 污染主分区、`WHvResetPartition` 未判空） | 已在 Win10 19045 真机验证并随稳定运行时发布；待提 PR |
 | [`qemu-whpx-win10-startup-ipis.patch`](qemu-whpx-win10-startup-ipis.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 在 Win10 开启 `kernel-irqchip` 且多核启动时经 `WHvRequestInterrupt` 转发 INIT/SIPI，避免 XNU 从核卡死（依赖上一项） | 8/12 核冷启动通过；客体软重启待验证，待提 PR |
 | [`qemu-whpx-nested-virt-nonfatal.patch`](qemu-whpx-nested-virt-nonfatal.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 部分 Win11 宿主设置嵌套虚拟化属性返回 `0x80370302` 时改为警告并清零特性位，保留 `kernel-irqchip=on` 加速（依赖前两项） | 待编入 `alpha` 并在 Win11 真机验证后提 PR |
 | [`qemu-win32-coroutine-fiber-commit.patch`](qemu-win32-coroutine-fiber-commit.patch) | `vendor/qemu` (`util/coroutine-windows.c`) | 改用 `CreateFiberEx(64 KiB, 1 MiB, ...)` 将协程初始提交降至 1/16，并判空与检查 `IsThreadAFiber()`，避免高并发 I/O 时 `SwitchToFiber(NULL)` 崩溃 | `git apply --check` 通过；待编入 `alpha` 真机验证后提 PR |
+| [`qemu-whpx-arm64-vgic-bases.patch`](qemu-whpx-arm64-vgic-bases.patch) | `vendor/qemu` (`target/arm/whpx/whpx-all.c`, `hw/intc/arm_gicv3_whpx.c`) | 按 `mc->get_vgic_bases()` 动态配置 WHPX ARM64 vGICv3 `GicdBaseAddress` 与 `WHvArm64RegisterGicrBaseGpa`，使 `vmapple`（`0x10000000`/`0x10010000`）不再错配 `virt` 硬编码基址 | `git apply --check` 通过；待真机验证 |
+| [`qemu-whpx-arm64-msi-direct.patch`](qemu-whpx-arm64-msi-direct.patch) | `vendor/qemu` (`target/arm/whpx/whpx-all.c`) | 为 ARM64 WHPX 提供 `whpx_send_msi_direct`（返回 `false` 回退 `msix_notify` -> `arm-gicv2m` -> `whpx_gicv3_set_irq`），解除 `qemu-system-aarch64.exe` 链接 `reims-graphics-pci` 时的未定义符号 | `git apply --check` 通过；待真机验证 |
 
 ---
 
@@ -72,6 +76,32 @@
 - **根因**：`qemu_coroutine_new()`（`coroutine-windows.c:78`）调用 `CreateFiber(1 MiB, ...)` 预提交整块 1 MiB 协程栈，提交内存吃紧时返回 `NULL` 且未判空，进入 `SwitchToFiber(NULL)` 触发 `0xc0000005`（读 `0x10`）；`qemu_coroutine_self()` 未检查线程是否已是 Fiber。
 - **最小修复**：改用 `CreateFiberEx(64 * 1024, COROUTINE_STACK_SIZE, 0, ...)` 将初始提交降为 64 KiB；用 `IsThreadAFiber()` 复用已有 Fiber；对 `NULL` 打印 `GetLastError()` 并显式 `abort()`。
 - **实测状态**：已通过 `git apply --check`，待编入 `alpha` 运行时真机验证。
+
+### 7. `reims-vgpu-win-arm64-dist.patch`
+- **目标**：`steelbrain/reims-vgpu`（`xtask/src/dist/windows.rs:54-61`，基线 commit `3731afd`）
+- **根因**：`TARGET` 与 `CC` 硬编码为 `x86_64-pc-windows-gnullvm` / `x86_64-w64-mingw32-clang`，在 Windows ARM64 MSYS2 `CLANGARM64` 环境下无法产出 ARM64 `libreims_vgpu.a` / `libreims_vgpu.dll`。
+- **最小修复**：按 `#[cfg(target_arch = "aarch64")]` 切换 `aarch64-pc-windows-gnullvm` 与 `aarch64-w64-mingw32-clang`，并更新对应单元测试。
+- **实测状态**：`git apply --check` 通过；待 `windows-11-arm` 构建与真机验证。
+
+### 8. `reims-ctl-win-arm64-host.patch`
+- **目标**：`steelbrain/reims-vgpu`（`crates/reims-ctl/build.rs`、`crates/reims-ctl/src/{host,qemu,runtime,ipsw,update}.rs`、`crates/reims-restore/src/{main.rs,pipeline.rs,sys/{unix,windows}.rs}`、`scripts/install-ctl.sh`，基线 commit `3731afd`）
+- **根因**：`reims-ctl` 在 Windows 上仅启用 `q35-x86_64` 且跳过 `SET_ARM64E` / `AMBROSIA_MODULE`；`vmapple` 未对 Windows 发射 `memory-backend-ram,share=on` 与 Ambrosia `kvm.plist`（用于规避 XNU `ISV=0` MMIO 指令触发 WHPX `assert(isv)`）；`reims-restore` CLI 信号处理直接调用 Unix 专有的 `libc::_exit`，且在 Windows NTFS 上创建磁盘镜像未标记 `FSCTL_SET_SPARSE`；`install-ctl.sh` 未识别 `CLANGARM64`。
+- **最小修复**：启用 `(Os::Windows, Arch::Aarch64) => [Profile::VmappleArm64]`（`whpx`、`qemu-system-aarch64.exe`、`section_ram`、`kvm.plist`），补齐 Windows 路径识别、`reims-restore.exe` 跨平台中断处理与 NTFS 稀疏文件（`FSCTL_SET_SPARSE` + `GetCompressedFileSizeW`）及 `CLANGARM64` 安装路径。
+- **实测状态**：`git apply --check` 通过；待 `windows-11-arm` 构建与真机验证。
+
+### 9. `qemu-whpx-arm64-vgic-bases.patch`
+- **建议 PR 标题**：`whpx/arm: honour MachineClass::get_vgic_bases for vGICv3 distributor and redistributor`
+- **目标**：`steelbrain/qemu-reims-vgpu`（`target/arm/whpx/whpx-all.c:960-966`、`hw/intc/arm_gicv3_whpx.c:186-194`，基线 commit `4571bc5f`）
+- **根因**：WHPX ARM64 后端硬编码 `virt` 机型的 `GICD=0x08000000` 与 `GICR=0x080A0000`，而 `vmapple`（`hw/vmapple/vmapple.c:119-120,725-731,809`）将 GICD/GICR 分别置于 `0x10000000` 与 `0x10010000` 并已实现 `mc->get_vgic_bases`。
+- **最小修复**：参照 `target/arm/hvf/hvf.c:1370-1390` 调用 `mc->get_vgic_bases(ms, &dist_base, &redist_base)` 配置 `GicdBaseAddress` 与各 vCPU `WHvArm64RegisterGicrBaseGpa`，保留 `0x08000000`/`0x080A0000` 作为默认回退。
+- **实测状态**：`git apply --check` 通过；待真机验证。
+
+### 10. `qemu-whpx-arm64-msi-direct.patch`
+- **建议 PR 标题**：`whpx/arm: provide whpx_send_msi_direct stub falling back to msix_notify`
+- **目标**：`steelbrain/qemu-reims-vgpu`（`target/arm/whpx/whpx-all.c`，基线 commit `4571bc5f`）
+- **根因**：`hw/display/reims-graphics-pci.c` 在 `CONFIG_WHPX` 下调用 `whpx_send_msi_direct()`（声明于 `include/system/whpx.h:39`），但该函数仅在 `target/i386/whpx/whpx-apic.c` 定义，导致 `qemu-system-aarch64.exe` 开启 `--enable-whpx --enable-reims-vgpu` 时链接失败。
+- **最小修复**：在 `target/arm/whpx/whpx-all.c` 实现返回 `false` 的 `whpx_send_msi_direct`，按接口约定回退到 `msix_notify` -> `arm-gicv2m` -> `whpx_gicv3_set_irq`。
+- **实测状态**：`git apply --check` 通过；待真机验证。
 
 ---
 

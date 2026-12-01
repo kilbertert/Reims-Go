@@ -90,7 +90,7 @@ export type StorageBreakdown = Model<app.StorageBreakdown>
 export type SetOpts = reims.SetOpts
 
 export type CreateOpts = Model<reims.CreateOpts> & {
-  source_mode?: 'offline' | 'apple' | 'installer' | 'disk'
+  source_mode?: 'offline' | 'apple' | 'installer' | 'disk' | 'ipsw'
   disk_mode?: 'copy' | 'in-place'
   disk_controller?: 'nvme' | 'ahci' | 'virtio'
   graphics: 'reims-vgpu' | 'vmware-svga'

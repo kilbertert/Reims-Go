@@ -1,6 +1,6 @@
 # 便携运行时规范（Portable Runtime Spec）
 
-> 本文定义 Reims-Go Windows x86-64 便携运行时的打包结构、目录隔离、CI 自动构建、`alpha` → `stable` 发布通道以及开源合规义务。
+> 本文定义 Reims-Go Windows（x86-64 与 ARM64）便携运行时的打包结构、目录隔离、CI 自动构建、`alpha` → `stable` 发布通道以及开源合规义务。Windows ARM64 原生 WHPX 启动与图形路径当前状态为**待真机验证**（需 Windows 11 24H2 Build `26100.3915+` ARM64 宿主）。
 
 ---
 
@@ -17,32 +17,34 @@
 
 ## 2. 运行时包与用户目录规范
 
-### 2.1 运行时压缩包结构（`reims-runtime-win-x64-<commit>.tar.zst`）
+### 2.1 运行时压缩包结构（`reims-runtime-win-x64-<commit>.tar.zst` / `reims-runtime-win-arm64-<commit>.tar.zst`）
 
 ```text
-reims-runtime-<commit>/
+reims-runtime-win-<arch>-<commit>/
 ├── manifest.json       # 上游各仓库 commit、补丁清单与哈希、构建通道、可执行文件 SHA-256、符号包索引
 ├── NOTICE.md           # 上游来源与第三方许可声明
 ├── licenses/           # GPL-2.0、LGPL-3.0 等许可证全文
 ├── patches/            # 实际应用的全部补丁原文（与 manifest.json 一一对应）
 ├── bin/
 │   ├── reims-ctl.exe
-│   └── reims-util.exe
+│   └── reims-util.exe  # x64 包；arm64 包改为 reims-restore.exe
 └── qemu/
     ├── bin/
-    │   ├── qemu-system-x86_64.exe
+    │   ├── qemu-system-x86_64.exe  # x64 包；arm64 包为 qemu-system-aarch64.exe
     │   ├── qemu-img.exe
     │   ├── reims-vgpu-compile.exe
-    │   └── *.dll       # 自包含 CLANG64 与 libva/vaon12 运行库
-    └── share/          # x64 pc-bios / edk2 / keymaps 等数据文件
+    │   └── *.dll       # 自包含 CLANG64（x64）或 CLANGARM64（arm64）与 libva/vaon12 运行库
+    └── share/          # 对应架构固件 / keymaps 等数据文件
 ```
+
+> **Ambrosia 固件分发边界**：Windows ARM64 包内不预打包 `ambrosia.bin`（`steelbrain/ambrosia`，`GPL-2.0-or-later OR LGPL-3.0-or-later`），而由 `reims-ctl` 在首次启动 ARM64 虚拟机时按需直连下载并校验 SHA-256，使运行时源码包边界保持清晰。
 
 ### 2.2 裁剪与调试符号分离
 
-打包脚本 [`scripts/stage-runtime-binaries.ps1`](../scripts/stage-runtime-binaries.ps1) 执行两项体积优化，在缩小下载体积的同时保留完整调试能力：
+打包脚本 [`scripts/stage-runtime-binaries.ps1`](../scripts/stage-runtime-binaries.ps1)（支持 `-Arch x64|arm64`）执行两项体积优化，在缩小下载体积的同时保留完整调试能力：
 
-1. **裁剪非必要工具与异架构固件**：仅移除 Windows x64 启动器不会调用的 `qemu-system-x86_64w.exe`、`elf2dmp.exe`、`qemu-edid.exe`、`qemu-io.exe`、`qemu-nbd.exe`、`qemu-storage-daemon.exe`，以及 ARM64、RISC-V、LoongArch64 的 EDK2 固件与描述文件；完整保留 x64 固件、BIOS、ROM、keymaps、动态加载的 `libva` 视频驱动与全部 DLL。
-2. **独立发布调试符号**：使用 MSYS2 CLANG64 的 `llvm-objcopy` 从 5 个主可执行文件（`reims-ctl.exe`、`reims-util.exe`、`qemu-system-x86_64.exe`、`qemu-img.exe`、`reims-vgpu-compile.exe`）提取 `.debug` 符号并写入 GNU debug link，打包为同 Release 下的 `reims-runtime-symbols-<commit>.tar.zst`（客户端默认不下载符号包）。`manifest.json` 记录最终剥离后可执行文件的 SHA-256。
+1. **裁剪非必要工具与异架构固件**：移除启动器不会调用的辅助工具与异架构 EDK2 固件；完整保留目标架构固件、keymaps、动态加载的 `libva` 视频驱动与全部 DLL。
+2. **独立发布调试符号**：使用 MSYS2 `llvm-objcopy` 从 5 个主可执行文件提取 `.debug` 符号并写入 GNU debug link，x64 打包为 `reims-runtime-symbols-<commit>.tar.zst`，arm64 打包为 `reims-runtime-symbols-arm64-<commit>.tar.zst`（客户端默认不下载符号包）。`manifest.json` 记录最终剥离后可执行文件的 SHA-256。
 
 ### 2.3 用户数据目录与子进程环境
 

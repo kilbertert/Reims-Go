@@ -354,3 +354,42 @@ func TestListRemoteAutoFallsBackToGitCode(t *testing.T) {
 		t.Fatalf("gitcode fallback with alpha = %+v", all)
 	}
 }
+
+func TestListRemoteSelectsArchiveByArch(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/r/releases", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[
+  {"tag_name":"runtime-3731afd","prerelease":false,"published_at":"2026-12-01T00:00:00Z","assets":[
+    {"name":"reims-runtime-win-x64-3731afd.tar.zst","size":168,"browser_download_url":"https://example.test/x64.tar.zst"},
+    {"name":"reims-runtime-win-arm64-3731afd.tar.zst","size":155,"browser_download_url":"https://example.test/arm64.tar.zst"},
+    {"name":"reims-runtime-src-3731afd.tar.zst","size":50,"browser_download_url":"https://example.test/src.tar.zst"},
+    {"name":"SHA256SUMS.txt","size":10,"browser_download_url":"https://example.test/SHA256SUMS.txt"}
+  ]},
+  {"tag_name":"runtime-x64only","prerelease":false,"published_at":"2026-11-28T00:00:00Z","assets":[
+    {"name":"reims-runtime-win-x64-x64only.tar.zst","size":168,"browser_download_url":"https://example.test/x64only.tar.zst"},
+    {"name":"reims-runtime-src-x64only.tar.zst","size":50,"browser_download_url":"https://example.test/src.tar.zst"},
+    {"name":"SHA256SUMS.txt","size":10,"browser_download_url":"https://example.test/SHA256SUMS.txt"}
+  ]}
+]`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	armSrc := Source{APIBase: srv.URL, Repo: "o/r", Arch: "arm64", Client: srv.Client()}
+	armList, err := armSrc.ListRemote(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(armList) != 1 || armList[0].ArchiveName != "reims-runtime-win-arm64-3731afd.tar.zst" {
+		t.Fatalf("arm64 list = %+v", armList)
+	}
+
+	x64Src := Source{APIBase: srv.URL, Repo: "o/r", Arch: "amd64", Client: srv.Client()}
+	x64List, err := x64Src.ListRemote(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(x64List) != 2 || x64List[0].ArchiveName != "reims-runtime-win-x64-3731afd.tar.zst" {
+		t.Fatalf("amd64 list = %+v", x64List)
+	}
+}

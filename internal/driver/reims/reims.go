@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -87,6 +88,36 @@ type VMDetail struct {
 	GuestToolsDisabled bool   `json:"guest_tools_disabled,omitempty"`
 	SharedDir          string `json:"shared_dir,omitempty"`
 	GuestLang          string `json:"guest_lang,omitempty"`
+	// ARM64 (vmapple) EACS two-stage first-boot state.
+	NeedsEACSFinish      bool `json:"needs_eacs_finish,omitempty"`
+	EACSFirstBootPending bool `json:"eacs_first_boot_pending,omitempty"`
+}
+
+// IsArm64 reports whether this VM uses the ARM64 vmapple profile.
+func (d VMDetail) IsArm64() bool {
+	low := strings.ToLower(d.Kind)
+	return strings.Contains(low, "arm64") || strings.Contains(low, "vmapple")
+}
+
+// PopulateEACSState inspects <Directory>/isc.pre-eacs and logs/qemu.log to
+// report whether an ARM64 VM is waiting for its first boot (to create the Data
+// volume) or ready for `reims-restore finish-eacs`.
+func PopulateEACSState(d *VMDetail) {
+	if d == nil || !d.IsArm64() || strings.TrimSpace(d.Directory) == "" {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(d.Directory, "isc.pre-eacs")); err != nil {
+		d.NeedsEACSFinish = false
+		d.EACSFirstBootPending = false
+		return
+	}
+	if _, err := os.Stat(filepath.Join(d.Directory, "logs", "qemu.log")); err == nil {
+		d.NeedsEACSFinish = true
+		d.EACSFirstBootPending = false
+		return
+	}
+	d.NeedsEACSFinish = false
+	d.EACSFirstBootPending = true
 }
 
 type ValidationIssue struct {
@@ -98,12 +129,13 @@ type ValidationIssue struct {
 type CreateOpts struct {
 	Name       string `json:"name"`
 	Dir        string `json:"dir,omitempty"`
-	SourceMode string `json:"source_mode,omitempty"` // "apple" | "installer" | "disk"
+	SourceMode string `json:"source_mode,omitempty"` // "apple" | "installer" | "disk" | "ipsw"
 	MacOS      string `json:"macos,omitempty"`
 	// Offline makes --macos an offline installer of one release (13 to 20 GB)
 	// that installs with no network; upstream advises the VM's network off then
 	// (`reims-ctl create --help`, 3731afd). Network defaults to false with it.
 	Offline        bool   `json:"offline,omitempty"`
+	IPSW           string `json:"ipsw,omitempty"` // "latest", version/build, or local .ipsw path
 	Installer      string `json:"installer,omitempty"`
 	CPUs           int    `json:"cpus,omitempty"`
 	Memory         string `json:"memory,omitempty"`
@@ -154,9 +186,19 @@ var (
 	reRes    = regexp.MustCompile(`^(\d{3,5})x(\d{3,5})$`)
 	// reResIn finds a WIDTHxHEIGHT inside `show`'s display line (reRes is a
 	// whole-value check and never matched there).
-	reResIn = regexp.MustCompile(`\b\d{3,5}x\d{3,5}\b`)
-	reMac   = regexp.MustCompile(`(?i),?\s*mac\s+[0-9a-f]{2}(:[0-9a-f]{2}){5}`)
+	reResIn     = regexp.MustCompile(`\b\d{3,5}x\d{3,5}\b`)
+	reMac       = regexp.MustCompile(`(?i),?\s*mac\s+[0-9a-f]{2}(:[0-9a-f]{2}){5}`)
+	reIPSWToken = regexp.MustCompile(`^[0-9A-Za-z._-]+$`)
 )
+
+func isIPSWCreate(o CreateOpts) bool {
+	return strings.TrimSpace(o.IPSW) != "" || strings.EqualFold(strings.TrimSpace(o.SourceMode), "ipsw")
+}
+
+func isIPSWPathLike(s string) bool {
+	low := strings.ToLower(s)
+	return strings.ContainsAny(s, `/\`) || strings.HasSuffix(low, ".ipsw")
+}
 
 // ParseSizeGB parses "16G" or "4096M" into gigabytes.
 func ParseSizeGB(raw string) (float64, bool) {
@@ -199,7 +241,18 @@ func ValidateCreateLocalized(o CreateOpts, rep host.Report, loc i18n.Locale) []V
 			issues = append(issues, ValidationIssue{Field: "memory", Code: "memory_exceeds_commit", Message: i18n.T(loc, "validate.memory_exceeds_commit", memGB, rep.CommitLimitGB, host.RecommendedMemoryGB(rep))})
 		}
 	}
-	if o.Offline && strings.TrimSpace(o.MacOS) == "" {
+	if isIPSWCreate(o) {
+		val := strings.TrimSpace(o.IPSW)
+		if val != "" && !strings.EqualFold(val, "latest") {
+			if isIPSWPathLike(val) {
+				if _, err := os.Stat(val); err != nil {
+					issues = append(issues, ValidationIssue{Field: "ipsw", Code: "ipsw_not_found", Message: i18n.T(loc, "validate.ipsw_not_found")})
+				}
+			} else if !reIPSWToken.MatchString(val) {
+				issues = append(issues, ValidationIssue{Field: "ipsw", Code: "invalid_ipsw", Message: i18n.T(loc, "validate.invalid_ipsw")})
+			}
+		}
+	} else if o.Offline && strings.TrimSpace(o.MacOS) == "" {
 		issues = append(issues, ValidationIssue{Field: "macos", Code: "missing_release", Message: i18n.T(loc, "validate.missing_release")})
 	}
 	if o.Disk == "" && o.DiskSize != "" {
@@ -312,14 +365,22 @@ func BuildCreateArgs(o CreateOpts) ([]string, error) {
 	if o.Dir != "" {
 		args = append(args, "--dir", o.Dir)
 	}
-	if o.MacOS != "" {
-		args = append(args, "--macos", o.MacOS)
-		if o.Offline {
-			args = append(args, "--offline")
+	if isIPSWCreate(o) {
+		ipswVal := strings.TrimSpace(o.IPSW)
+		if ipswVal == "" {
+			ipswVal = "latest"
 		}
-	}
-	if o.Installer != "" {
-		args = append(args, "--installer", o.Installer)
+		args = append(args, "--ipsw", ipswVal)
+	} else {
+		if o.MacOS != "" {
+			args = append(args, "--macos", o.MacOS)
+			if o.Offline {
+				args = append(args, "--offline")
+			}
+		}
+		if o.Installer != "" {
+			args = append(args, "--installer", o.Installer)
+		}
 	}
 	if o.CPUs > 0 {
 		args = append(args, "--cpus", strconv.Itoa(o.CPUs))
@@ -327,10 +388,10 @@ func BuildCreateArgs(o CreateOpts) ([]string, error) {
 	if o.Memory != "" {
 		args = append(args, "--memory", o.Memory)
 	}
-	if o.DiskSize != "" && o.Disk == "" {
+	if o.DiskSize != "" && (o.Disk == "" || isIPSWCreate(o)) {
 		args = append(args, "--disk-size", o.DiskSize)
 	}
-	if o.Disk != "" {
+	if o.Disk != "" && !isIPSWCreate(o) {
 		args = append(args, "--disk", o.Disk)
 		if o.DiskMode != "" {
 			args = append(args, "--disk-mode", o.DiskMode)
@@ -401,9 +462,11 @@ func EffectiveCreateCapture(o CreateOpts) bool {
 func PostCreateSetOpts(o CreateOpts) (SetOpts, bool) {
 	so := SetOpts{Name: o.Name}
 	need := false
-	if dc := EffectiveCreateDiskController(o); dc != "ahci" {
-		so.DiskController = dc
-		need = true
+	if !isIPSWCreate(o) {
+		if dc := EffectiveCreateDiskController(o); dc != "ahci" {
+			so.DiskController = dc
+			need = true
+		}
 	}
 	if !EffectiveCreateCapture(o) {
 		off := false
@@ -660,7 +723,12 @@ func ParseShow(name, text string) VMDetail {
 			d.Capture = !strings.HasPrefix(low, "off") && !strings.HasPrefix(low, "false")
 		case "extra args":
 			d.ExtraArgs = v
+		case "aux", "ecid":
+			// Recognised vmapple-arm64 fields; intentionally omitted from UI/log payloads.
 		}
+	}
+	if d.IsArm64() && d.DiskController == "ahci" {
+		d.DiskController = "virtio"
 	}
 	return d
 }
@@ -707,7 +775,9 @@ func (c *Client) Show(ctx context.Context, name string) (VMDetail, error) {
 	if err := c.run(ctx, &out, &errBuf, "show", name); err != nil {
 		return VMDetail{}, fmt.Errorf("reims-ctl show %s: %w (%s)", name, err, strings.TrimSpace(errBuf.String()))
 	}
-	return ParseShow(name, out.String()), nil
+	d := ParseShow(name, out.String())
+	PopulateEACSState(&d)
+	return d, nil
 }
 
 func (c *Client) ReadLogs(ctx context.Context, name string, serial bool) (string, error) {

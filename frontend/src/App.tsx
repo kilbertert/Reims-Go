@@ -48,6 +48,7 @@ const failKey: Record<VMAction, I18nKey> = {
   restart: 'failRestart',
   eject: 'failEject',
   finishInstall: 'failFinishInstall',
+  finishEACS: 'failGeneric',
   enterRecovery: 'failEnterRecovery',
   attachInstaller: 'failAttachInstaller',
   attachGuestTools: 'failGuestTools',
@@ -572,6 +573,7 @@ export const App: React.FC = () => {
       case 'restart': return runVMAction(name, action, () => api.RestartVM(name))
       case 'eject': return runVMAction(name, action, () => api.EjectInstaller(name), tr('toastEjected'))
       case 'finishInstall': return runVMAction(name, action, () => api.FinishInstall(name), tr(isRunning ? 'toastExitRecoveryNextStart' : 'toastInstallFinished'))
+      case 'finishEACS': return runVMAction(name, action, () => api.FinishVMEACS(name), tr('toastEACSFinished'))
       case 'enterRecovery': return runVMAction(name, action, () => api.EnterRecovery(name), tr(isRunning ? 'toastEnterRecoveryNextStart' : 'toastEnterRecovery'))
       case 'attachInstaller': return attachInstaller(name, isRunning)
       case 'attachGuestTools': return runVMAction(name, action, () => api.AttachGuestTools(name), tr(isRunning ? 'toastGuestToolsAttachedNextStart' : 'toastGuestToolsAttached'))
@@ -664,21 +666,23 @@ export const App: React.FC = () => {
     for (let i = 2; existing.has(defaultName.toLowerCase()); i++) {
       defaultName = `macos-tahoe-${i}`
     }
-    const isOffline = item.kind === 'offline' && !!item.version
+    const isIPSW = item.kind === 'ipsw'
+    const isOffline = !isIPSW && item.kind === 'offline' && !!item.version
     setWizardDraft({
       step: 1,
       opts: {
         name: defaultName,
         dir: '',
-        source_mode: isOffline ? 'offline' : 'installer',
+        source_mode: isIPSW ? 'ipsw' : (isOffline ? 'offline' : 'installer'),
         macos: isOffline ? item.version : '',
         offline: isOffline,
-        installer: isOffline ? '' : item.path,
+        ipsw: isIPSW ? item.path : '',
+        installer: (isOffline || isIPSW) ? '' : item.path,
         cpus: state.host.logical_cpus >= 12 ? 8 : 4,
         memory: `${recommendedMemoryGB(state.host)}G`,
         disk_size: '128G',
         disk_mode: 'copy',
-        disk_controller: 'nvme',
+        disk_controller: isIPSW ? 'virtio' : 'nvme',
         graphics: 'reims-vgpu',
         gpu: state.host.recommended_gpu?.vulkan_icd ?? 'auto',
         resolution: recommendedResolution(state.host),

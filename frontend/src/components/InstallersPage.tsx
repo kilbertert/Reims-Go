@@ -64,8 +64,9 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
   // Refresh the downloaded list whenever a download starts or ends.
   useEffect(() => { loadCached() }, [finishedCount, downloads.length])
 
-  const downloaded = (version: string) => (cached ?? []).find((c) => c.kind === 'offline' && !c.partial && c.version === version)
-  const partial = (version: string) => (cached ?? []).some((c) => c.kind === 'offline' && c.partial && c.version === version)
+  const isArm64 = host.arch === 'arm64'
+  const downloaded = (version: string) => (cached ?? []).find((c) => (c.kind === 'offline' || c.kind === 'ipsw') && !c.partial && c.version === version)
+  const partial = (version: string) => (cached ?? []).some((c) => (c.kind === 'offline' || c.kind === 'ipsw') && c.partial && c.version === version)
 
   const download = (version: string) => {
     api.DownloadInstaller(version).catch((e) => onError(tr('failDownload'), e))
@@ -144,7 +145,7 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
       <header className="page-head">
         <div className="page-title installers-page-title">
           <h1>{tr('installersTitle')}</h1>
-          <span>{tr('installersHint')}</span>
+          <span>{tr(isArm64 ? 'installersIPSWHint' : 'installersHint')}</span>
         </div>
         <div className="actions">
           <IconButton label={tr('refresh')} icon={<RefreshCw size={16} />} onClick={() => { loadCached(); loadReleases() }} />
@@ -173,6 +174,7 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
                       <div className="row-title">
                         <span>{title} {c.version}</span>
                         {c.kind === 'offline' && !c.partial && <span className="badge badge-ok">{tr('installersKindOffline')}</span>}
+                        {c.kind === 'ipsw' && !c.partial && <span className="badge badge-ok">{tr('installersKindIPSW')}</span>}
                         {c.kind === 'online' && !c.partial && <span className="badge">{tr('installersKindOnline')}</span>}
                         {c.partial && !task && <span className="badge badge-warn">{tr('installersPartial')}</span>}
                       </div>
@@ -185,12 +187,12 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
                         <IconButton label={tr('pauseDownload')} icon={<Pause size={16} />} onClick={() => api.CancelTask(task.id)} />
                       ) : (
                         <>
-                          {!c.partial && (c.kind === 'offline' || c.kind === 'online') && (
-                            <Button variant={c.kind === 'offline' ? 'primary' : 'secondary'} icon={<Plus size={14} />} onClick={() => onCreateWithInstaller(c)}>
+                          {!c.partial && (c.kind === 'offline' || c.kind === 'online' || c.kind === 'ipsw') && (
+                            <Button variant={c.kind === 'offline' || c.kind === 'ipsw' ? 'primary' : 'secondary'} icon={<Plus size={14} />} onClick={() => onCreateWithInstaller(c)}>
                               {tr('installersCreateVM')}
                             </Button>
                           )}
-                          {c.partial && c.kind === 'offline' && c.version && (
+                          {c.partial && (c.kind === 'offline' || c.kind === 'ipsw') && c.version && (
                             <Button icon={<Download size={14} />} onClick={() => download(c.version!)}>{tr('installersResume')}</Button>
                           )}
                           {confirmDelete === c.name ? (

@@ -95,6 +95,12 @@ func TestTarget(t *testing.T) {
 	if got := Target(filepath.Join(dir, "reims-go-v0.2.5-windows-amd64.exe"), "odd.exe"); filepath.Base(got) != "reims-go-v0.2.5-windows-amd64.exe" {
 		t.Errorf("an asset without a release name must not rename, got %s", filepath.Base(got))
 	}
+	if got := TargetForArch(filepath.Join(dir, "reims-go-v0.2.8-windows-arm64.exe"), "reims-go-v0.3.0-windows-arm64.exe", "arm64"); filepath.Base(got) != "reims-go-v0.3.0-windows-arm64.exe" {
+		t.Errorf("arm64 release name must follow version, got %s", filepath.Base(got))
+	}
+	if got := TargetForArch(filepath.Join(dir, "reims-go-v0.2.8-windows-arm64.exe"), "reims-go-v0.3.0-windows-amd64.exe", "arm64"); filepath.Base(got) != "reims-go-v0.2.8-windows-arm64.exe" {
+		t.Errorf("cross-arch asset must not rename, got %s", filepath.Base(got))
+	}
 }
 
 func TestSwapRenamesReleaseFile(t *testing.T) {

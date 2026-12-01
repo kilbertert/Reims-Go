@@ -126,6 +126,10 @@ func Inspect(dataRoot string) Report {
 	}
 	if rep.WHPX == WHPXReady {
 		rep.WHPXCaps = getCachedWHPXCapabilities()
+		// ARM64 WHPX requires Windows 11 24H2 build 26100.3915+ (Arm64Support bit).
+		if runtime.GOARCH == "arm64" && !rep.WHPXCaps.Arm64Support {
+			rep.WHPX = WHPXUnsupported
+		}
 	}
 
 	if st.topoOK {
@@ -300,6 +304,9 @@ func probeWHPX() WHPXState {
 // stall with WHPX Unexpected VP exit code 4 unless QEMU exits via -no-reboot and is
 // cold-restarted in a fresh Hyper-V partition.
 func probeNeedsColdRebootWorkaround() bool {
+	if runtime.GOARCH == "arm64" {
+		return false
+	}
 	mod := syscall.NewLazyDLL("WinHvPlatform.dll")
 	if err := mod.Load(); err != nil {
 		return false

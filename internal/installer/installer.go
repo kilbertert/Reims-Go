@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	stdruntime "runtime"
 	"sort"
 	"strings"
 	"time"
@@ -36,9 +37,10 @@ import (
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
-// Client runs reims-util (and reims-ctl, for deletes) from one runtime.
+// Client runs reims-util / reims-restore (and reims-ctl, for deletes) from one runtime.
 type Client struct {
-	Util          string   // reims-util binary
+	Util          string   // reims-util binary (x86-64 offline/online installers)
+	Restore       string   // reims-restore binary (ARM64 IPSW installers & EACS)
 	Ctl           string   // reims-ctl binary
 	Env           []string // child environment (XDG_* on the data root)
 	InstallersDir string
@@ -50,11 +52,32 @@ type Client struct {
 func NewClient(cfg *config.Config, installed rt.Installed) *Client {
 	return &Client{
 		Util:          installed.ReimsUtilPath(),
+		Restore:       installed.ReimsRestorePath(),
 		Ctl:           installed.ReimsCtlPath(),
 		Env:           rt.BuildChildEnv(cfg, installed),
 		InstallersDir: Dir(cfg),
 		LockPoll:      time.Second,
 	}
+}
+
+// UseIPSW reports whether this client should use the ARM64 IPSW workflow via
+// reims-restore (true on arm64 hosts, or whenever reims-util is absent and
+// reims-restore is present in the active runtime).
+func (c *Client) UseIPSW() bool {
+	if stdruntime.GOARCH == "arm64" {
+		return true
+	}
+	if c.Util != "" {
+		if _, err := os.Stat(c.Util); err == nil {
+			return false
+		}
+	}
+	if c.Restore != "" {
+		if _, err := os.Stat(c.Restore); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Dir is reims-ctl's installers directory under reims-go's data root:

@@ -6,7 +6,11 @@
 reims-vgpu  reims-vgpu-cargo-lock.patch
 reims-vgpu  reims-vgpu-win32-unicode-input.patch
 reims-vgpu  reims-ctl-win32-random-bytes.patch
+reims-vgpu  reims-vgpu-win-arm64-dist.patch
+reims-vgpu  reims-ctl-win-arm64-host.patch
 vendor/qemu qemu-whpx-win10-compat.patch
 vendor/qemu qemu-whpx-win10-startup-ipis.patch
 vendor/qemu qemu-whpx-nested-virt-nonfatal.patch
 vendor/qemu qemu-win32-coroutine-fiber-commit.patch
+vendor/qemu qemu-whpx-arm64-vgic-bases.patch
+vendor/qemu qemu-whpx-arm64-msi-direct.patch

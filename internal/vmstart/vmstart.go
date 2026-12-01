@@ -35,8 +35,11 @@ type Prep struct {
 	Runtime rt.Installed
 	// SkipWHPXFallback mirrors the core plugin's WHPX setting being off.
 	SkipWHPXFallback bool
-	cfg              config.Config
-	log              func(string)
+	// FinishEACS completes the ARM64 two-stage first-boot transition via
+	// `reims-restore finish-eacs <vmDir>`. Wired automatically by New.
+	FinishEACS func(ctx context.Context, vmDir string) error
+	cfg        config.Config
+	log        func(string)
 }
 
 // New resolves the active runtime for cfg. It fails when none is installed.
@@ -48,7 +51,14 @@ func New(cfg config.Config, log func(string)) (*Prep, error) {
 	if log == nil {
 		log = func(string) {}
 	}
-	return &Prep{Client: reims.NewClient(&cfg, *active), Runtime: *active, cfg: cfg, log: log}, nil
+	inst := installer.NewClient(&cfg, *active)
+	return &Prep{
+		Client:     reims.NewClient(&cfg, *active),
+		Runtime:    *active,
+		FinishEACS: inst.FinishEACS,
+		cfg:        cfg,
+		log:        log,
+	}, nil
 }
 
 // CheckWHPX refuses to start a VM when Windows Hypervisor Platform is not
@@ -147,11 +157,56 @@ func waitForCommitMemory(
 // language preset and the WHPX nested-virtualization fallback. cur is updated
 // to match what was written through `reims-ctl set`.
 func (p *Prep) Prepare(ctx context.Context, name string, rep host.Report, cur *reims.VMDetail) {
+	if cur != nil && cur.IsArm64() {
+		p.syncArm64EACS(ctx, cur)
+		return
+	}
 	p.syncOfflineHelper(ctx, name, cur)
 	p.syncRecoveryBootPicker(ctx, name, cur)
 	p.ReplayGuestLang(ctx, cur.Directory)
 	if !p.SkipWHPXFallback {
 		p.applyProbedWHPXCompat(ctx, name, rep, cur)
+	}
+}
+
+// syncArm64EACS handles the ARM64 macOS two-stage first boot: on the very first
+// boot (isc.pre-eacs present, no logs/qemu.log yet) macOS creates the Data
+// volume and resets; on the second start (isc.pre-eacs + logs/qemu.log present)
+// we automatically run `reims-restore finish-eacs` so the VM boots straight into
+// Setup Assistant.
+func (p *Prep) syncArm64EACS(ctx context.Context, cur *reims.VMDetail) {
+	if cur == nil || strings.TrimSpace(cur.Directory) == "" {
+		return
+	}
+	reims.PopulateEACSState(cur)
+	if cur.EACSFirstBootPending {
+		if p.cfg.Locale == i18n.ZhCN {
+			p.log("[ARM64] 首次启动将初始化 macOS Data 卷并在完成后自动复位；复位结束后再次点击启动即可自动完成首次引导配置并进入设置助理")
+		} else {
+			p.log("[ARM64] First boot will initialize the macOS Data volume and reset; start the VM once more after it exits to automatically finish EACS and enter Setup Assistant")
+		}
+		return
+	}
+	if !cur.NeedsEACSFinish {
+		return
+	}
+	if p.FinishEACS == nil {
+		return
+	}
+	if p.cfg.Locale == i18n.ZhCN {
+		p.log("[ARM64] 检测到首次初始化已完成，正在自动执行 reims-restore finish-eacs ...")
+	} else {
+		p.log("[ARM64] First boot initialization detected; running reims-restore finish-eacs automatically...")
+	}
+	if err := p.FinishEACS(ctx, cur.Directory); err != nil {
+		p.log("Warning: finish-eacs failed: " + err.Error())
+		return
+	}
+	cur.NeedsEACSFinish = false
+	if p.cfg.Locale == i18n.ZhCN {
+		p.log("[ARM64] 首次引导配置（finish-eacs）已完成，正在启动进入 macOS 设置助理")
+	} else {
+		p.log("[ARM64] finish-eacs complete; booting into macOS Setup Assistant")
 	}
 }
 

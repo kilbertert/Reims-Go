@@ -19,19 +19,31 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // releaseName matches the file name release assets carry,
-// "reims-go-v0.2.6-windows-amd64.exe".
-var releaseName = regexp.MustCompile(`(?i)^reims-go-v\d+\.\d+\.\d+-windows-amd64\.exe$`)
+// "reims-go-v0.2.6-windows-amd64.exe" or "reims-go-v0.2.6-windows-arm64.exe".
+var releaseName = regexp.MustCompile(`(?i)^reims-go-v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-windows-(amd64|arm64)\.exe$`)
 
 // Target is where the update goes. A running file that still has a release
 // name ("reims-go-v0.2.5-windows-amd64.exe") takes the new release's name, so
 // the name keeps telling the version; any other name (say "reims-go.exe") is
 // kept, so shortcuts to it keep working.
 func Target(exe, assetName string) string {
-	if releaseName.MatchString(filepath.Base(exe)) && releaseName.MatchString(assetName) {
+	return TargetForArch(exe, assetName, runtime.GOARCH)
+}
+
+// TargetForArch behaves like Target while checking that assetName targets goarch.
+func TargetForArch(exe, assetName, goarch string) string {
+	wantSuffix := "-windows-amd64.exe"
+	if strings.EqualFold(strings.TrimSpace(goarch), "arm64") {
+		wantSuffix = "-windows-arm64.exe"
+	}
+	if releaseName.MatchString(filepath.Base(exe)) &&
+		releaseName.MatchString(assetName) &&
+		strings.HasSuffix(strings.ToLower(assetName), wantSuffix) {
 		return filepath.Join(filepath.Dir(exe), assetName)
 	}
 	return exe
@@ -110,7 +122,12 @@ func Swap(exe, target, newExe string) error {
 func Cleanup(exe string) {
 	_ = os.Remove(exe + ".new")
 	dir := filepath.Dir(exe)
-	patterns := []string{exe + ".old", exe + ".old-*", filepath.Join(dir, "reims-go-v*-windows-amd64.exe.old*")}
+	patterns := []string{
+		exe + ".old",
+		exe + ".old-*",
+		filepath.Join(dir, "reims-go-v*-windows-amd64.exe.old*"),
+		filepath.Join(dir, "reims-go-v*-windows-arm64.exe.old*"),
+	}
 	for _, pat := range patterns {
 		matches, err := filepath.Glob(pat)
 		if err != nil {

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Pack a portable reims-vgpu runtime for Windows x64, its matching source
     package, and SHA256SUMS.txt, ready to publish as a GitHub Release.
@@ -49,7 +49,9 @@ param(
     [string]$ReleaseId  = '',
     # Names from patches/series.txt actually applied. Not given: all of them.
     # Given but empty: none (every patch already upstream).
-    [string[]]$Patches  = @()
+    [string[]]$Patches  = @(),
+    [ValidateSet('x64', 'arm64')]
+    [string]$Arch       = 'x64'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -95,7 +97,8 @@ function Resolve-Zstd {
     @(
         (Get-Command zstd.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
         (Join-Path $Msys2 'usr\bin\zstd.exe'),
-        (Join-Path $Msys2 'clang64\bin\zstd.exe')
+        (Join-Path $Msys2 'clang64\bin\zstd.exe'),
+        (Join-Path $Msys2 'clangarm64\bin\zstd.exe')
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 }
 
@@ -109,10 +112,13 @@ function New-TarZst([string]$parent, [string]$name, [string]$archive) {
 }
 
 # ── 1. Inputs and provenance ─────────────────────────────────
+$isArm64 = $Arch -eq 'arm64'
+$msysSubdir = if ($isArm64) { 'clangarm64' } else { 'clang64' }
+$msysLabel  = if ($isArm64) { 'CLANGARM64' } else { 'CLANG64' }
 $ctlExe  = Join-Path $CargoBin 'reims-ctl.exe'
-$utilExe = Join-Path $CargoBin 'reims-util.exe'
-$qemuExe = Join-Path $QemuDir 'bin\qemu-system-x86_64.exe'
-foreach ($p in @($ctlExe, $utilExe, $qemuExe)) {
+$auxExe  = if ($isArm64) { Join-Path $CargoBin 'reims-restore.exe' } else { Join-Path $CargoBin 'reims-util.exe' }
+$qemuExe = if ($isArm64) { Join-Path $QemuDir 'bin\qemu-system-aarch64.exe' } else { Join-Path $QemuDir 'bin\qemu-system-x86_64.exe' }
+foreach ($p in @($ctlExe, $auxExe, $qemuExe)) {
     if (-not (Test-Path -LiteralPath $p)) { throw "Required runtime binary not found: $p" }
 }
 
@@ -122,10 +128,13 @@ $id          = if ($ReleaseId -and $ReleaseId.Trim()) { $ReleaseId.Trim() } else
 $qemuRepo    = Join-Path $ReimsRepo 'vendor\qemu'
 $qemuCommit  = (git -C $qemuRepo rev-parse HEAD).Trim()
 
-# reims-util's pinned commit is a constant in reims-ctl (crates/reims-ctl/src/reims_util.rs, REV).
-$utilSrc = Get-Content -Raw -LiteralPath (Join-Path $ReimsRepo 'crates\reims-ctl\src\reims_util.rs')
-if ($utilSrc -notmatch 'pub const REV: &str = "([0-9a-f]{40})"') { throw 'reims-util REV not found in reims_util.rs' }
-$utilCommit = $Matches[1]
+$utilCommit = ''
+if (-not $isArm64) {
+    # reims-util's pinned commit is a constant in reims-ctl (crates/reims-ctl/src/reims_util.rs, REV).
+    $utilSrc = Get-Content -Raw -LiteralPath (Join-Path $ReimsRepo 'crates\reims-ctl\src\reims_util.rs')
+    if ($utilSrc -notmatch 'pub const REV: &str = "([0-9a-f]{40})"') { throw 'reims-util REV not found in reims_util.rs' }
+    $utilCommit = $Matches[1]
+}
 
 # metal2vulkan's git rev as built (Cargo.lock in the build tree).
 $lock = Get-Content -Raw -LiteralPath (Join-Path $ReimsRepo 'Cargo.lock')
@@ -133,7 +142,7 @@ if ($lock -notmatch 'metal2vulkan\?rev=([0-9a-f]{40})') { throw 'metal2vulkan re
 $m2vCommit = $Matches[1]
 
 $qemuVersionLine = (& $qemuExe --version | Select-Object -First 1).Trim()
-$utilVersionLine = (& $utilExe --version | Select-Object -First 1).Trim()
+$utilVersionLine = (& $auxExe --version | Select-Object -First 1).Trim()
 
 # ── 2. Patches must equal the build tree's diffs ─────────────
 $series = @(foreach ($line in Get-Content -LiteralPath (Join-Path $patchesDir 'series.txt')) {
@@ -258,10 +267,10 @@ if ($otherCtl.Count -or $otherQemu.Count) {
     throw "Undeclared changes in the build trees:`n$($otherCtl + $otherQemu -join "`n")"
 }
 
-$bundleName = "reims-runtime-win-x64-$id"
+$bundleName = "reims-runtime-win-$Arch-$id"
 $srcName    = "reims-runtime-src-$id"
-$symbolsName = "reims-runtime-symbols-$id"
-$stageRoot  = Join-Path $TempRoot "pack-$id"
+$symbolsName = if ($isArm64) { "reims-runtime-symbols-arm64-$id" } else { "reims-runtime-symbols-$id" }
+$stageRoot  = Join-Path $TempRoot "pack-$Arch-$id"
 $bundleDir  = Join-Path $stageRoot $bundleName
 $srcDir     = Join-Path $stageRoot $srcName
 if (Test-Path -LiteralPath $stageRoot) { Remove-Item -Recurse -Force -LiteralPath $stageRoot }
@@ -272,9 +281,14 @@ Write-Host "==> Staging $bundleName ($Channel)"
 $resolvedQemu = (Get-Item -LiteralPath $QemuDir).Target
 if (-not $resolvedQemu) { $resolvedQemu = $QemuDir }
 $keyFiles = @(& (Join-Path $PSScriptRoot 'stage-runtime-binaries.ps1') -CargoBin $CargoBin -QemuDir $resolvedQemu `
-    -BundleDir $bundleDir -SymbolsDir (Join-Path $stageRoot $symbolsName) -Objcopy (Join-Path $Msys2 'clang64/bin/llvm-objcopy.exe') | ForEach-Object { $_ })
-$expectedKeyFiles = @('bin/reims-ctl.exe', 'bin/reims-util.exe', 'qemu/bin/qemu-system-x86_64.exe',
-                     'qemu/bin/qemu-img.exe', 'qemu/bin/reims-vgpu-compile.exe')
+    -BundleDir $bundleDir -SymbolsDir (Join-Path $stageRoot $symbolsName) -Objcopy (Join-Path $Msys2 "$msysSubdir/bin/llvm-objcopy.exe") -Arch $Arch | ForEach-Object { $_ })
+$expectedKeyFiles = if ($isArm64) {
+    @('bin/reims-ctl.exe', 'bin/reims-restore.exe', 'qemu/bin/qemu-system-aarch64.exe',
+      'qemu/bin/qemu-img.exe', 'qemu/bin/reims-vgpu-compile.exe')
+} else {
+    @('bin/reims-ctl.exe', 'bin/reims-util.exe', 'qemu/bin/qemu-system-x86_64.exe',
+      'qemu/bin/qemu-img.exe', 'qemu/bin/reims-vgpu-compile.exe')
+}
 if ($keyFiles.Count -ne 5 -or (Compare-Object $expectedKeyFiles $keyFiles)) {
     $keyFiles | ForEach-Object { Write-Host "Unexpected stager output [$($_.GetType().FullName)]: $_" }
     throw 'Binary stager did not return exactly the five expected executable paths'
@@ -297,14 +311,14 @@ if (Test-Path -LiteralPath (Join-Path $ReimsRepo 'LICENSES')) {
     Copy-Item -Path (Join-Path $ReimsRepo 'LICENSES\*') -Destination "$bundleDir\licenses\" -Recurse -Force
 }
 
-# MSYS2 CLANG64 DLLs: owning package and version, and where its source is.
+# MSYS2 DLLs: owning package and version, and where its source is.
 Write-Host '==> Listing MSYS2 packages of bundled DLLs'
 $bash = Join-Path $Msys2 'usr\bin\bash.exe'
 $dlls = @(Get-ChildItem -LiteralPath "$bundleDir\qemu\bin" -Filter '*.dll' -File | Sort-Object Name)
 $pkgLines = [Collections.Generic.List[string]]::new()
 $pkgSet = [ordered]@{}
 foreach ($d in $dlls) {
-    $owner = (& $bash -lc "LC_ALL=C pacman -Qqo /clang64/bin/$($d.Name) 2>/dev/null" | Select-Object -First 1)
+    $owner = (& $bash -lc "LC_ALL=C pacman -Qqo /$msysSubdir/bin/$($d.Name) 2>/dev/null" | Select-Object -First 1)
     if ($owner) {
         $ver = (& $bash -lc "LC_ALL=C pacman -Q $owner" | Select-Object -First 1).Split(' ')[1]
         $pkgLines.Add("$($d.Name)`t$owner`t$ver")
@@ -313,16 +327,17 @@ foreach ($d in $dlls) {
         $pkgLines.Add("$($d.Name)`t(not from an MSYS2 package: built with qemu, source in the source package)`t-")
     }
 }
+$msysSrcName = if ($isArm64) { "reims-runtime-msys2-arm64-src-$id.tar.zst" } else { "reims-runtime-msys2-src-$id.tar.zst" }
 $msysText = @"
-# DLLs bundled in qemu/bin and the MSYS2 CLANG64 packages they come from
+# DLLs bundled in qemu/bin and the MSYS2 $msysLabel packages they come from
 # (pacman -Qo on the build machine, $(Get-Date -Format 'yyyy-MM-dd')).
 #
 # Sources: every package whose licence requires source (GPL / LGPL / MPL) is in
-# reims-runtime-msys2-src-$id.tar.zst, published beside this runtime.
+# $msysSrcName, published beside this runtime.
 # The same files are also at:
 #   https://repo.msys2.org/mingw/sources/   (<package>-<version>.src.tar.zst, by pkgbase)
 #   https://github.com/msys2/MINGW-packages (build recipes)
-# Licenses: see each package's /clang64/share/licenses/<package>/ in MSYS2.
+# Licenses: see each package's /$msysSubdir/share/licenses/<package>/ in MSYS2.
 
 DLL`tPACKAGE`tVERSION
 $($pkgLines -join "`n")
@@ -349,11 +364,15 @@ Get-ChildItem -LiteralPath (Join-Path $qemuRepo 'subprojects') -Directory |
     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $srcDir "reims-vgpu-$commit\vendor\qemu\subprojects\") -Recurse -Force }
 
 $checkouts = Join-Path $CargoHome 'git\checkouts'
-$utilTree = Get-ChildItem -LiteralPath $checkouts -Directory -Filter 'reims-util-*' | ForEach-Object { Join-Path $_.FullName $utilCommit.Substring(0, 7) } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 $m2vTree  = Get-ChildItem -LiteralPath $checkouts -Directory -Filter 'metal2vulkan-*' | ForEach-Object { Join-Path $_.FullName $m2vCommit.Substring(0, 7) } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if (-not $utilTree) { throw "reims-util source at $utilCommit not found under $checkouts" }
 if (-not $m2vTree)  { throw "metal2vulkan source at $m2vCommit not found under $checkouts" }
-Export-GitTree $utilTree $utilCommit (Join-Path $srcDir "reims-util-$($utilCommit.Substring(0, 7))")
+$utilRow = ''
+if (-not $isArm64) {
+    $utilTree = Get-ChildItem -LiteralPath $checkouts -Directory -Filter 'reims-util-*' | ForEach-Object { Join-Path $_.FullName $utilCommit.Substring(0, 7) } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $utilTree) { throw "reims-util source at $utilCommit not found under $checkouts" }
+    Export-GitTree $utilTree $utilCommit (Join-Path $srcDir "reims-util-$($utilCommit.Substring(0, 7))")
+    $utilRow = "| ``reims-util-$($utilCommit.Substring(0, 7))/`` | https://github.com/steelbrain/reims-util | ``$utilCommit`` |`n"
+}
 Export-GitTree $m2vTree  $m2vCommit  (Join-Path $srcDir "metal2vulkan-$($m2vCommit.Substring(0, 7))")
 
 New-Item -ItemType Directory -Force -Path "$srcDir\patches" | Out-Null
@@ -369,8 +388,7 @@ Corresponding source for the binaries in ``$bundleName.tar.zst``.
 | :-- | :-- | :-- |
 | ``reims-vgpu-$commit/`` | https://github.com/steelbrain/reims-vgpu | ``$fullCommit`` |
 | ``reims-vgpu-$commit/vendor/qemu/`` | https://github.com/steelbrain/qemu-reims-vgpu | ``$qemuCommit`` |
-| ``reims-util-$($utilCommit.Substring(0, 7))/`` | https://github.com/steelbrain/reims-util | ``$utilCommit`` |
-| ``metal2vulkan-$($m2vCommit.Substring(0, 7))/`` | https://github.com/steelbrain/metal2vulkan | ``$m2vCommit`` |
+$utilRow| ``metal2vulkan-$($m2vCommit.Substring(0, 7))/`` | https://github.com/steelbrain/metal2vulkan | ``$m2vCommit`` |
 
 The trees are pristine upstream. The binaries were built after applying the
 patches in ``patches/``:
@@ -381,7 +399,7 @@ $((($patchSpecs | Where-Object { $_.Target -eq 'reims-vgpu' } | ForEach-Object {
 $((($patchSpecs | Where-Object { $_.Target -eq 'vendor/qemu' } | ForEach-Object { "    git apply ../../../patches/$($_.Name)" }) -join "`n"))
 
 (``patch -p1`` works too.) Then build as upstream documents (``scripts/install-ctl.sh``
-in an MSYS2 CLANG64 shell). The DLLs in ``qemu/bin`` come from the MSYS2
+in an MSYS2 $msysLabel shell). The DLLs in ``qemu/bin`` come from the MSYS2
 packages listed in ``MSYS2-PACKAGES.txt``, with links to their sources.
 "@
 
@@ -394,7 +412,7 @@ foreach ($rel in $keyFiles) {
 $manifest = [ordered]@{
     schema_version     = 2
     name               = $bundleName
-    platform           = 'windows-x86_64'
+    platform           = $(if ($isArm64) { 'windows-arm64' } else { 'windows-x86_64' })
     upstream_repo      = 'https://github.com/steelbrain/reims-vgpu'
     commit             = $id
     full_commit        = $fullCommit
@@ -433,7 +451,7 @@ Write-Utf8 "$runtimeArchive.sha256" "$rtHash  $bundleName.tar.zst`n"
 Write-Utf8 (Join-Path $OutDir 'SHA256SUMS.txt') "$rtHash  $bundleName.tar.zst`n$srcHash  $srcName.tar.zst`n$(Get-Sha256 $symbolsArchive)  $symbolsName.tar.zst`n"
 
 # Sources of the copyleft MSYS2 packages, as their own asset (adds a line to SHA256SUMS.txt).
-& (Join-Path $PSScriptRoot 'pack-msys2-sources.ps1') -PackagesFile (Join-Path $bundleDir 'MSYS2-PACKAGES.txt') -Commit $id -OutDir $OutDir -Msys2 $Msys2 -TempRoot $TempRoot
+& (Join-Path $PSScriptRoot 'pack-msys2-sources.ps1') -PackagesFile (Join-Path $bundleDir 'MSYS2-PACKAGES.txt') -Commit $id -OutDir $OutDir -Msys2 $Msys2 -TempRoot $TempRoot -Arch $Arch
 
 Remove-Item -Recurse -Force -LiteralPath $stageRoot
 

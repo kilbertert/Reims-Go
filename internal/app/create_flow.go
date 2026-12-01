@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	stdruntime "runtime"
 	"strings"
 	"time"
 
@@ -46,9 +47,11 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 		a.emitLog(opts.Name, "Removed unfinished directory from an earlier interrupted create: "+removed)
 	}
 
+	isIPSW := strings.TrimSpace(opts.IPSW) != "" || strings.EqualFold(strings.TrimSpace(opts.SourceMode), "ipsw") || stdruntime.GOARCH == "arm64"
+
 	// Pre-fetch OcBinaryData with an idle-read timeout so slow GitHub links do
 	// not trigger reims-util's 180s HTTP-200 truncate-and-restart loop.
-	if installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
+	if !isIPSW && installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
 		loggedPrefetch := false
 		perr := installer.EnsureCachedAsset(ctx, cfgCopy.XDGCacheDir(), installer.OcBinaryDataAsset, nil, func(u installer.Update) {
 			if !loggedPrefetch && u.Kind == installer.KindStep {
@@ -103,11 +106,15 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 		}
 	}
 	guestLang := strings.TrimSpace(opts.GuestLang)
-	if guestLang == "" && opts.SourceMode != "disk" {
+	if isIPSW {
+		guestLang = ""
+	} else if guestLang == "" && opts.SourceMode != "disk" {
 		guestLang = opencore.DefaultGuestLang(cfgCopy.Locale)
 	}
 	release := ""
-	if opts.SourceMode != "disk" {
+	if isIPSW {
+		release = strings.TrimSpace(opts.IPSW)
+	} else if opts.SourceMode != "disk" {
 		release = strings.TrimSpace(opts.MacOS)
 	}
 	vmDir := ""

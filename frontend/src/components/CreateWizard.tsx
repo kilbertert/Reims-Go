@@ -53,7 +53,7 @@ const REVIEW_STEP = 5
 
 // Which wizard step owns each ValidationIssue.field (internal/driver/reims/reims.go ValidateCreate).
 const STEP_OF_FIELD: Record<string, number> = {
-  installer: 1, disk: 1, macos: 1, guest_lang: 1,
+  installer: 1, disk: 1, macos: 1, ipsw: 1, guest_lang: 1,
   cpus: 2, memory: 2,
   disk_size: 3, disk_controller: 3,
   graphics: 4, gpu: 4, resolution: 4, displays: 4, ssh_port: 4,
@@ -70,6 +70,7 @@ const SOURCES: { mode: 'offline' | 'apple' | 'installer' | 'disk'; icon: LucideI
 
 export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, onSubmit }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
+  const isArm64 = host.arch === 'arm64'
   const [step, setStep] = useState(draft?.step ?? 1)
   // Once the user has reached the review step, keep validating so step markers stay current.
   const [reviewed, setReviewed] = useState(draft?.step === REVIEW_STEP)
@@ -81,6 +82,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
   const [driverID, setDriverID] = useState(BUILTIN_MACOS_DRIVER)
   const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>({})
   const [driverCreating, setDriverCreating] = useState(false)
+  const [ipswLocal, setIpswLocal] = useState(Boolean(draft?.opts?.ipsw && /[\\/]|(\.ipsw$)/i.test(draft.opts.ipsw)))
 
   useEffect(() => {
     let live = true
@@ -91,21 +93,21 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
   const isCustomDriver = driverID !== BUILTIN_MACOS_DRIVER && !!activeDriver
 
   const [opts, setOpts] = useState<CreateOpts>(draft?.opts ?? {
-    name: 'macos-tahoe',
+    name: isArm64 ? 'macos-arm64' : 'macos-tahoe',
     dir: '',
-    // Offline by default: one exact release that installs with no network
-    // (roadmap M2.3; `reims-ctl create --help`, upstream 3731afd).
-    source_mode: 'offline',
+    // ARM64 uses UniversalMac IPSW via reims-restore; x86-64 defaults to offline installer.
+    source_mode: isArm64 ? 'ipsw' : 'offline',
     macos: '',
-    offline: true,
+    offline: !isArm64,
+    ipsw: isArm64 ? 'latest' : '',
     installer: '',
     cpus: recommendedCPUs(host),
     memory: `${recommendedMemoryGB(host)}G`,
     disk_size: '128G',
     disk: '',
     disk_mode: 'copy',
-    disk_controller: 'nvme',
-    graphics: host.recommended_gpu ? 'reims-vgpu' : 'vmware-svga',
+    disk_controller: isArm64 ? 'virtio' : 'nvme',
+    graphics: isArm64 ? 'reims-vgpu' : (host.recommended_gpu ? 'reims-vgpu' : 'vmware-svga'),
     // Default to "auto" rather than a DriverStore FileRepository ICD path so
     // Windows GPU driver updates never break existing VM configs.
     gpu: 'auto',
@@ -114,26 +116,38 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
     borderless: false,
     capture: false,
     audio: true,
-    network: false,
+    network: isArm64,
     ssh_port: 0,
     logs: true,
-    guest_lang: defaultGuestLang(locale),
+    guest_lang: isArm64 ? '' : defaultGuestLang(locale),
     start: true,
   })
   const set = (patch: Partial<CreateOpts>) => setOpts((o) => ({ ...o, ...patch }))
 
   const buildPayload = (): CreateOpts => {
     const p: CreateOpts = { ...opts, offline: opts.source_mode === 'offline' }
-    if (p.source_mode === 'offline') {
+    if (p.source_mode === 'ipsw') {
+      p.macos = ''
+      p.installer = ''
+      p.disk = ''
+      p.offline = false
+      p.graphics = 'reims-vgpu'
+      p.guest_lang = ''
+      if (!p.ipsw) p.ipsw = 'latest'
+    } else if (p.source_mode === 'offline') {
+      p.ipsw = ''
       p.installer = ''
       p.disk = ''
     } else if (p.source_mode === 'apple') {
+      p.ipsw = ''
       p.installer = ''
       p.disk = ''
     } else if (p.source_mode === 'installer') {
+      p.ipsw = ''
       p.macos = ''
       p.disk = ''
     } else {
+      p.ipsw = ''
       p.macos = ''
       p.installer = ''
       p.disk_size = ''
@@ -145,25 +159,25 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
     if (step === REVIEW_STEP) setReviewed(true)
   }, [step])
 
-  // Offline releases come from Apple's catalog (a few seconds); downloaded ones are marked.
+  // Offline / IPSW releases come from Apple's catalog; downloaded ones are marked.
   const [releases, setReleases] = useState<Release[] | null>(null)
   const [cached, setCached] = useState<CachedInstaller[]>([])
   const [releasesErr, setReleasesErr] = useState('')
   useEffect(() => {
-    if (opts.source_mode !== 'offline' || releases) return
+    if ((opts.source_mode !== 'offline' && opts.source_mode !== 'ipsw') || releases) return
     let live = true
     api.ListInstallers().then((l) => { if (live) setCached(l ?? []) }).catch(() => {})
     api.ListOfflineReleases()
       .then((list) => {
         if (!live) return
         setReleases(list ?? [])
-        if (!opts.macos && list && list.length > 0) set({ macos: list[0].version })
+        if (opts.source_mode === 'offline' && !opts.macos && list && list.length > 0) set({ macos: list[0].version })
       })
       .catch((e) => { if (live) setReleasesErr(String(e).replace(/^Error:\s*/, '')) })
     return () => { live = false }
   }, [opts.source_mode])
-  const isCached = (v: string) => cached.some((c) => c.kind === 'offline' && !c.partial && c.version === v)
-  const chosenRelease = releases?.find((r) => r.version === opts.macos)
+  const isCached = (v: string) => cached.some((c) => (c.kind === 'offline' || c.kind === 'ipsw') && !c.partial && c.version === v)
+  const chosenRelease = releases?.find((r) => r.version === (opts.source_mode === 'ipsw' ? opts.ipsw : opts.macos))
   // reims-util pre-allocates the whole image as it starts (19.7 GB for an 18.4 GB release, measured).
   const needGB = chosenRelease && !isCached(chosenRelease.version) ? Math.ceil((chosenRelease.size * 1.1) / 1e9) : 0
 
@@ -191,8 +205,9 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
     if (dir) set({ dir })
   }
 
-  const pickFile = async (field: 'installer' | 'disk', pattern: string) => {
-    const f = await api.PickFile(tr(field === 'installer' ? 'sourceInstaller' : 'sourceDisk'), pattern)
+  const pickFile = async (field: 'installer' | 'disk' | 'ipsw', pattern: string) => {
+    const titleKey: I18nKey = field === 'ipsw' ? 'sourceIPSW' : field === 'installer' ? 'sourceInstaller' : 'sourceDisk'
+    const f = await api.PickFile(tr(titleKey), pattern)
     if (f) set({ [field]: f })
   }
 
@@ -276,6 +291,80 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
                   </Suspense>
                 )}
               </div>
+            ) : (
+            <>
+            {isArm64 ? (
+              <>
+                <div className="source-cards" role="radiogroup" aria-label={tr('step1')}>
+                  <label className="source-card" data-selected={!ipswLocal || undefined}>
+                    <input
+                      type="radio"
+                      name="source"
+                      checked={!ipswLocal}
+                      onChange={() => {
+                        setIpswLocal(false)
+                        set({ source_mode: 'ipsw', ipsw: releases?.[0]?.version ?? 'latest' })
+                      }}
+                    />
+                    <span className="source-icon source-icon-offline" aria-hidden="true"><Package size={20} /></span>
+                    <span className="source-title">
+                      {tr('srcIPSWTitle')}
+                      <span className="badge badge-accent">{tr('recommendedBadge')}</span>
+                    </span>
+                    <span className="source-sub">{tr('srcIPSWSub')}</span>
+                  </label>
+                  <label className="source-card" data-selected={ipswLocal || undefined}>
+                    <input
+                      type="radio"
+                      name="source"
+                      checked={ipswLocal}
+                      onChange={() => {
+                        setIpswLocal(true)
+                        set({ source_mode: 'ipsw', ipsw: /[\\/]|(\.ipsw$)/i.test(opts.ipsw ?? '') ? opts.ipsw : '' })
+                      }}
+                    />
+                    <span className="source-icon source-icon-installer" aria-hidden="true"><Disc3 size={20} /></span>
+                    <span className="source-title">{tr('srcIPSWLocalTitle')}</span>
+                    <span className="source-sub">{tr('srcIPSWLocalSub')}</span>
+                  </label>
+                </div>
+                <SetGroup>
+                  {!ipswLocal ? (
+                    <SetRow
+                      title={tr('macosVersion')}
+                      desc={releasesErr
+                        ? <span className="warn-text">{tr('offlineListFailedDetail', { err: releasesErr })}</span>
+                        : tr('ipswHint')}
+                      control={
+                        <PopupSelect
+                          id="vm-ipsw-release"
+                          label={tr('macosVersion')}
+                          value={opts.ipsw || 'latest'}
+                          onChange={(ipsw) => set({ ipsw })}
+                          options={[
+                            { value: 'latest', label: tr('ipswLatest') },
+                            ...(releases ?? []).map((r) => ({
+                              value: r.version,
+                              label: `macOS ${r.version}`,
+                              detail: [r.size > 0 ? `${(r.size / 1e9).toFixed(1)} GB` : '', isCached(r.version) ? tr('offlineCached') : ''].filter(Boolean).join(' · ') || undefined,
+                            })),
+                          ]}
+                        />
+                      }
+                    />
+                  ) : (
+                    <SetRow
+                      title={tr('srcIPSWLocalTitle')}
+                      desc={opts.ipsw ? <span className="mono path-text" title={opts.ipsw}>{opts.ipsw}</span> : tr('wizNoFile')}
+                      control={
+                        <Button onClick={() => pickFile('ipsw', '*.ipsw')}>
+                          {tr('wizChooseFile')}
+                        </Button>
+                      }
+                    />
+                  )}
+                </SetGroup>
+              </>
             ) : (
             <>
             <div className="source-cards" role="radiogroup" aria-label={tr('step1')}>
@@ -372,6 +461,8 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
             </SetGroup>
             </>
             )}
+            </>
+            )}
           </>
         )}
 
@@ -451,22 +542,24 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
                 }
               />
             )}
-            <SetRow
-              title={tr('diskController')}
-              desc={tr('diskControllerNvmeHint')}
-              control={
-                <Segmented
-                  label={tr('diskController')}
-                  value={opts.disk_controller ?? 'nvme'}
-                  onChange={(disk_controller) => set({ disk_controller })}
-                  options={[
-                    { value: 'nvme' as const, label: 'NVMe' },
-                    { value: 'ahci' as const, label: 'SATA' },
-                    ...(opts.source_mode === 'disk' ? [{ value: 'virtio' as const, label: 'VirtIO' }] : []),
-                  ]}
-                />
-              }
-            />
+            {!isArm64 && (
+              <SetRow
+                title={tr('diskController')}
+                desc={tr('diskControllerNvmeHint')}
+                control={
+                  <Segmented
+                    label={tr('diskController')}
+                    value={opts.disk_controller ?? 'nvme'}
+                    onChange={(disk_controller) => set({ disk_controller })}
+                    options={[
+                      { value: 'nvme' as const, label: 'NVMe' },
+                      { value: 'ahci' as const, label: 'SATA' },
+                      ...(opts.source_mode === 'disk' ? [{ value: 'virtio' as const, label: 'VirtIO' }] : []),
+                    ]}
+                  />
+                }
+              />
+            )}
           </SetGroup>
         )}
 
@@ -475,16 +568,19 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
             <SetGroup title={tr('groupGraphics')}>
               <SetRow
                 title={tr('graphicsBackend')}
-                desc={opts.graphics === 'vmware-svga' ? tr('graphicsSvgaDesc') : tr('graphicsReimsDesc')}
+                desc={isArm64 ? tr('arm64GraphicsLocked') : (opts.graphics === 'vmware-svga' ? tr('graphicsSvgaDesc') : tr('graphicsReimsDesc'))}
+                disabled={isArm64}
                 control={
                   <Segmented
                     label={tr('graphicsBackend')}
-                    value={opts.graphics}
+                    value={isArm64 ? 'reims-vgpu' : opts.graphics}
                     onChange={(graphics) => set({ graphics })}
-                    options={[
-                      { value: 'reims-vgpu' as const, label: tr('graphicsReimsShort') },
-                      { value: 'vmware-svga' as const, label: tr('graphicsSvgaShort') },
-                    ]}
+                    options={isArm64
+                      ? [{ value: 'reims-vgpu' as const, label: tr('graphicsReimsShort') }]
+                      : [
+                          { value: 'reims-vgpu' as const, label: tr('graphicsReimsShort') },
+                          { value: 'vmware-svga' as const, label: tr('graphicsSvgaShort') },
+                        ]}
                   />
                 }
               />
@@ -694,7 +790,9 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
   const [copied, setCopied] = useState(false)
   const onOff = (b?: boolean) => tr(b ? 'summaryOn' : 'off')
 
-  const source = opts.source_mode === 'offline'
+  const source = opts.source_mode === 'ipsw'
+    ? tr('summaryIPSWSource', { v: opts.ipsw ? fileName(opts.ipsw) : 'latest' })
+    : opts.source_mode === 'offline'
     ? tr('summaryOfflineSource', { v: opts.macos ?? '' })
     : opts.source_mode === 'apple'
     ? tr('summaryAppleSource', { v: opts.macos === 'tahoe' ? 'macOS 26 Tahoe' : (opts.macos ?? '') })
@@ -716,7 +814,7 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
       title: 'step1',
       rows: [
         { label: tr('summarySource'), value: source },
-        { label: tr('guestLangShort'), value: guestLangLabel(locale, opts.guest_lang) },
+        ...(opts.source_mode !== 'ipsw' && opts.guest_lang ? [{ label: tr('guestLangShort'), value: guestLangLabel(locale, opts.guest_lang) }] : []),
       ],
     },
     {

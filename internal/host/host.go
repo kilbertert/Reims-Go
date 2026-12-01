@@ -45,6 +45,8 @@ const (
 type WHPXCapabilities struct {
 	ModernOS               bool   `json:"modern_os"`
 	APICEmulation          bool   `json:"apic_emulation"`
+	Arm64Support           bool   `json:"arm64_support,omitempty"`
+	GICv3Emulation         bool   `json:"gicv3_emulation,omitempty"`
 	KernelIrqchipAvailable bool   `json:"kernel_irqchip_available"`
 	NestedVirtProperty     bool   `json:"nested_virt_property"`
 	NestedVirtProbeError   string `json:"nested_virt_probe_error,omitempty"`
@@ -137,6 +139,7 @@ func ClassifyGPU(name string) GPUKind {
 		"radeon 610m", "radeon 660m", "radeon 680m",
 		"radeon 740m", "radeon 760m", "radeon 780m",
 		"radeon 880m", "radeon 890m",
+		"adreno", "qualcomm",
 	} {
 		if strings.Contains(low, i) {
 			return GPUIntegrated
