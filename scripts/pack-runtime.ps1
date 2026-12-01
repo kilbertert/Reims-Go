@@ -222,6 +222,12 @@ foreach ($targetName in $byTarget.Keys) {
         Invoke-Native 'git' @('-C', $verifyDir, '-c', 'user.name=verify', '-c', 'user.email=verify@local', 'add', '-A')
         Invoke-Native 'git' @('-C', $verifyDir, '-c', 'user.name=verify', '-c', 'user.email=verify@local', 'commit', '-q', '-m', 'base')
         Invoke-Native 'git' @('-C', $verifyDir, 'add', '--renormalize', '.')
+        $execPaths = @(& git -C $repo ls-tree -r $headRev | ForEach-Object {
+            if ($_ -match '^100755\s+blob\s+[0-9a-f]+\t(.+)$') { $Matches[1] }
+        })
+        if ($execPaths.Count) {
+            Invoke-Native 'git' (@('-C', $verifyDir, 'update-index', '--chmod=+x', '--') + $execPaths)
+        }
         Invoke-Native 'git' @('-C', $verifyDir, '-c', 'user.name=verify', '-c', 'user.email=verify@local', 'commit', '-q', '--allow-empty', '-m', 'normalize-lf')
         foreach ($ps in $group) {
             $pf = Join-Path $patchesDir $ps.Name
@@ -439,7 +445,7 @@ Write-Utf8 "$runtimeArchive.sha256" "$rtHash  $bundleName.tar.zst`n"
 Write-Utf8 (Join-Path $OutDir 'SHA256SUMS.txt') "$rtHash  $bundleName.tar.zst`n$srcHash  $srcName.tar.zst`n$(Get-Sha256 $symbolsArchive)  $symbolsName.tar.zst`n"
 
 # Sources of the copyleft MSYS2 packages, as their own asset (adds a line to SHA256SUMS.txt).
-& (Join-Path $PSScriptRoot 'pack-msys2-sources.ps1') -PackagesFile (Join-Path $bundleDir 'MSYS2-PACKAGES.txt') -Commit $id -OutDir $OutDir -Msys2 $Msys2 -TempRoot $TempRoot
+& (Join-Path $PSScriptRoot 'pack-msys2-sources.ps1') -PackagesFile (Join-Path $bundleDir 'MSYS2-PACKAGES.txt') -Commit $id -OutDir $OutDir -Msys2 $Msys2 -CacheDir (Join-Path $TempRoot 'msys2-sources-cache') -TempRoot $TempRoot
 
 Remove-Item -Recurse -Force -LiteralPath $stageRoot
 

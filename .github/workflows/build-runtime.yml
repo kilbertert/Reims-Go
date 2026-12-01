@@ -290,11 +290,11 @@ jobs:
           # One open issue per kind; later runs add a comment instead of a new issue.
           file_issue() {
             local title="$1" body="$2" n
-            n="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title -q ".[] | select(.title == \"$title\") | .number" | head -n1)"
+            n="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title -q ".[] | select(.title == \"$title\") | .number" 2>/dev/null | head -n1)" || return 0
             if [ -n "$n" ]; then
-              gh issue comment "$n" -R "$GITHUB_REPOSITORY" --body "$body"
+              gh issue comment "$n" -R "$GITHUB_REPOSITORY" --body "$body" || true
             else
-              gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+              gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body" || true
             fi
           }
           if [ "$RESULT" != "success" ]; then
