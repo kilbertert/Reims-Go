@@ -49,11 +49,15 @@ type VMDetail struct {
 	Name                   string `json:"name"`
 	State                  string `json:"state"`
 	Kind                   string `json:"kind"`
+	Arch                   string `json:"arch,omitempty"` // "x86_64" | "arm64"
 	Directory              string `json:"directory"`
 	CPUs                   int    `json:"cpus"`
 	Memory                 string `json:"memory"`
 	Disk                   string `json:"disk"`
 	DiskController         string `json:"disk_controller"`
+	Aux                    string `json:"aux,omitempty"`
+	ECID                   string `json:"ecid,omitempty"`
+	NeedsEACS              bool   `json:"needs_eacs"`
 	Graphics               string `json:"graphics"`
 	Display                string `json:"display"`
 	Displays               int    `json:"displays"`
@@ -89,6 +93,15 @@ type VMDetail struct {
 	GuestLang          string `json:"guest_lang,omitempty"`
 }
 
+// IsArm64 reports whether this VM uses the Apple Silicon vmapple-arm64 profile.
+func (d VMDetail) IsArm64() bool {
+	if strings.EqualFold(d.Arch, "arm64") {
+		return true
+	}
+	low := strings.ToLower(d.Kind)
+	return strings.Contains(low, "arm64") || strings.Contains(low, "vmapple")
+}
+
 type ValidationIssue struct {
 	Field   string `json:"field"`
 	Code    string `json:"code"`
@@ -98,8 +111,10 @@ type ValidationIssue struct {
 type CreateOpts struct {
 	Name       string `json:"name"`
 	Dir        string `json:"dir,omitempty"`
-	SourceMode string `json:"source_mode,omitempty"` // "apple" | "installer" | "disk"
+	Arch       string `json:"arch,omitempty"`        // "x86_64" (default) | "arm64"
+	SourceMode string `json:"source_mode,omitempty"` // "offline" | "apple" | "installer" | "disk" | "ipsw"
 	MacOS      string `json:"macos,omitempty"`
+	IPSW       string `json:"ipsw,omitempty"`
 	// Offline makes --macos an offline installer of one release (13 to 20 GB)
 	// that installs with no network; upstream advises the VM's network off then
 	// (`reims-ctl create --help`, 3731afd). Network defaults to false with it.
@@ -158,6 +173,20 @@ var (
 	reMac   = regexp.MustCompile(`(?i),?\s*mac\s+[0-9a-f]{2}(:[0-9a-f]{2}){5}`)
 )
 
+// IsArm64 reports whether CreateOpts targets an Apple Silicon (vmapple-arm64) VM.
+func (o CreateOpts) IsArm64() bool {
+	if strings.EqualFold(strings.TrimSpace(o.Arch), "arm64") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(o.SourceMode), "ipsw") {
+		return true
+	}
+	if strings.TrimSpace(o.IPSW) != "" {
+		return true
+	}
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(o.Installer)), ".ipsw")
+}
+
 // ParseSizeGB parses "16G" or "4096M" into gigabytes.
 func ParseSizeGB(raw string) (float64, bool) {
 	m := reSizeG.FindStringSubmatch(strings.TrimSpace(raw))
@@ -199,26 +228,54 @@ func ValidateCreateLocalized(o CreateOpts, rep host.Report, loc i18n.Locale) []V
 			issues = append(issues, ValidationIssue{Field: "memory", Code: "memory_exceeds_commit", Message: i18n.T(loc, "validate.memory_exceeds_commit", memGB, rep.CommitLimitGB, host.RecommendedMemoryGB(rep))})
 		}
 	}
-	if o.Offline && strings.TrimSpace(o.MacOS) == "" {
-		issues = append(issues, ValidationIssue{Field: "macos", Code: "missing_release", Message: i18n.T(loc, "validate.missing_release")})
+	arm64 := o.IsArm64()
+	if arm64 {
+		if g := strings.ToLower(strings.TrimSpace(o.Graphics)); g != "" && g != "reims-vgpu" {
+			issues = append(issues, ValidationIssue{Field: "graphics", Code: "arm64_requires_vgpu", Message: i18n.T(loc, "validate.arm64_requires_vgpu")})
+		}
+		if o.SourceMode == "ipsw" {
+			if strings.TrimSpace(o.IPSW) == "" && strings.TrimSpace(o.MacOS) == "" {
+				issues = append(issues, ValidationIssue{Field: "macos", Code: "missing_ipsw", Message: i18n.T(loc, "validate.missing_ipsw")})
+			}
+		} else {
+			ipswPath := strings.TrimSpace(o.IPSW)
+			if ipswPath == "" {
+				ipswPath = strings.TrimSpace(o.Installer)
+			}
+			if ipswPath == "" {
+				issues = append(issues, ValidationIssue{Field: "installer", Code: "ipsw_not_found", Message: i18n.T(loc, "validate.ipsw_not_found")})
+			} else if strings.ContainsAny(ipswPath, `/\`) || strings.HasSuffix(strings.ToLower(ipswPath), ".ipsw") {
+				if _, err := os.Stat(ipswPath); err != nil {
+					issues = append(issues, ValidationIssue{Field: "installer", Code: "ipsw_not_found", Message: i18n.T(loc, "validate.ipsw_not_found")})
+				}
+			}
+		}
+	} else {
+		if o.Offline && strings.TrimSpace(o.MacOS) == "" {
+			issues = append(issues, ValidationIssue{Field: "macos", Code: "missing_release", Message: i18n.T(loc, "validate.missing_release")})
+		}
+		if o.Disk != "" {
+			if _, err := os.Stat(o.Disk); err != nil {
+				issues = append(issues, ValidationIssue{Field: "disk", Code: "disk_not_found", Message: i18n.T(loc, "validate.disk_not_found")})
+			}
+		}
+		if dc := strings.ToLower(strings.TrimSpace(o.DiskController)); dc != "" && dc != "nvme" && dc != "ahci" && dc != "virtio" {
+			issues = append(issues, ValidationIssue{Field: "disk_controller", Code: "invalid_disk_controller", Message: i18n.T(loc, "validate.invalid_disk_controller")})
+		}
+		if o.Installer != "" {
+			if _, err := os.Stat(o.Installer); err != nil {
+				issues = append(issues, ValidationIssue{Field: "installer", Code: "installer_not_found", Message: i18n.T(loc, "validate.installer_not_found")})
+			}
+		}
 	}
 	if o.Disk == "" && o.DiskSize != "" {
 		diskGB, ok := ParseSizeGB(o.DiskSize)
-		if !ok || diskGB < 32 {
+		minDisk := 32.0
+		if arm64 {
+			minDisk = 64.0
+		}
+		if !ok || diskGB < minDisk {
 			issues = append(issues, ValidationIssue{Field: "disk_size", Code: "invalid_disk_size", Message: i18n.T(loc, "validate.invalid_disk_size")})
-		}
-	}
-	if o.Disk != "" {
-		if _, err := os.Stat(o.Disk); err != nil {
-			issues = append(issues, ValidationIssue{Field: "disk", Code: "disk_not_found", Message: i18n.T(loc, "validate.disk_not_found")})
-		}
-	}
-	if dc := strings.ToLower(strings.TrimSpace(o.DiskController)); dc != "" && dc != "nvme" && dc != "ahci" && dc != "virtio" {
-		issues = append(issues, ValidationIssue{Field: "disk_controller", Code: "invalid_disk_controller", Message: i18n.T(loc, "validate.invalid_disk_controller")})
-	}
-	if o.Installer != "" {
-		if _, err := os.Stat(o.Installer); err != nil {
-			issues = append(issues, ValidationIssue{Field: "installer", Code: "installer_not_found", Message: i18n.T(loc, "validate.installer_not_found")})
 		}
 	}
 	if o.GPU != "" && o.GPU != "auto" && strings.HasSuffix(strings.ToLower(o.GPU), ".json") {
@@ -267,6 +324,14 @@ func ValidateSetLocalized(o SetOpts, current VMDetail, rep host.Report, loc i18n
 			issues = append(issues, ValidationIssue{Field: "memory", Code: "memory_exceeds_commit", Message: i18n.T(loc, "validate.memory_exceeds_commit", memGB, rep.CommitLimitGB, host.RecommendedMemoryGB(rep))})
 		}
 	}
+	if current.IsArm64() {
+		if g := strings.ToLower(strings.TrimSpace(o.Graphics)); g != "" && g != "reims-vgpu" {
+			issues = append(issues, ValidationIssue{Field: "graphics", Code: "arm64_requires_vgpu", Message: i18n.T(loc, "validate.arm64_requires_vgpu")})
+		}
+		if strings.TrimSpace(o.DiskController) != "" {
+			issues = append(issues, ValidationIssue{Field: "disk_controller", Code: "invalid_disk_controller", Message: i18n.T(loc, "validate.invalid_disk_controller")})
+		}
+	}
 	if o.Graphics != "" && current.Graphics != "" && o.Graphics != current.Graphics && current.State == "running" {
 		issues = append(issues, ValidationIssue{Field: "graphics", Code: "graphics_requires_stop", Message: i18n.T(loc, "validate.graphics_requires_stop")})
 	}
@@ -312,14 +377,28 @@ func BuildCreateArgs(o CreateOpts) ([]string, error) {
 	if o.Dir != "" {
 		args = append(args, "--dir", o.Dir)
 	}
-	if o.MacOS != "" {
-		args = append(args, "--macos", o.MacOS)
-		if o.Offline {
-			args = append(args, "--offline")
+	if o.IsArm64() {
+		ipswSpec := strings.TrimSpace(o.IPSW)
+		if ipswSpec == "" && strings.HasSuffix(strings.ToLower(strings.TrimSpace(o.Installer)), ".ipsw") {
+			ipswSpec = strings.TrimSpace(o.Installer)
 		}
-	}
-	if o.Installer != "" {
-		args = append(args, "--installer", o.Installer)
+		if ipswSpec == "" {
+			ipswSpec = strings.TrimSpace(o.MacOS)
+		}
+		if ipswSpec == "" {
+			ipswSpec = "latest"
+		}
+		args = append(args, "--ipsw", ipswSpec)
+	} else {
+		if o.MacOS != "" {
+			args = append(args, "--macos", o.MacOS)
+			if o.Offline {
+				args = append(args, "--offline")
+			}
+		}
+		if o.Installer != "" {
+			args = append(args, "--installer", o.Installer)
+		}
 	}
 	if o.CPUs > 0 {
 		args = append(args, "--cpus", strconv.Itoa(o.CPUs))
@@ -401,9 +480,13 @@ func EffectiveCreateCapture(o CreateOpts) bool {
 func PostCreateSetOpts(o CreateOpts) (SetOpts, bool) {
 	so := SetOpts{Name: o.Name}
 	need := false
-	if dc := EffectiveCreateDiskController(o); dc != "ahci" {
-		so.DiskController = dc
-		need = true
+	// `reims-ctl set --disk-controller` is x86-64 only; vmapple-arm64 uses
+	// vmapple-virtio-blk-pci natively and rejects --disk-controller.
+	if !o.IsArm64() {
+		if dc := EffectiveCreateDiskController(o); dc != "ahci" {
+			so.DiskController = dc
+			need = true
+		}
 	}
 	if !EffectiveCreateCapture(o) {
 		off := false
@@ -572,6 +655,16 @@ func ParseShow(name, text string) VMDetail {
 			d.State = showState(v)
 		case "kind":
 			d.Kind = v
+			low := strings.ToLower(v)
+			if strings.Contains(low, "arm64") || strings.Contains(low, "vmapple") {
+				d.Arch = "arm64"
+			} else {
+				d.Arch = "x86_64"
+			}
+		case "aux":
+			d.Aux = v
+		case "ecid":
+			d.ECID = v
 		case "directory":
 			d.Directory = v
 		case "cpus":
@@ -662,6 +755,13 @@ func ParseShow(name, text string) VMDetail {
 			d.ExtraArgs = v
 		}
 	}
+	if d.Arch == "" {
+		if d.IsArm64() {
+			d.Arch = "arm64"
+		} else {
+			d.Arch = "x86_64"
+		}
+	}
 	return d
 }
 
@@ -707,7 +807,11 @@ func (c *Client) Show(ctx context.Context, name string) (VMDetail, error) {
 	if err := c.run(ctx, &out, &errBuf, "show", name); err != nil {
 		return VMDetail{}, fmt.Errorf("reims-ctl show %s: %w (%s)", name, err, strings.TrimSpace(errBuf.String()))
 	}
-	return ParseShow(name, out.String()), nil
+	d := ParseShow(name, out.String())
+	if d.IsArm64() {
+		d.NeedsEACS = NeedsEACS(d.Directory)
+	}
+	return d, nil
 }
 
 func (c *Client) ReadLogs(ctx context.Context, name string, serial bool) (string, error) {

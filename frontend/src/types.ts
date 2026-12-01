@@ -90,7 +90,9 @@ export type StorageBreakdown = Model<app.StorageBreakdown>
 export type SetOpts = reims.SetOpts
 
 export type CreateOpts = Model<reims.CreateOpts> & {
-  source_mode?: 'offline' | 'apple' | 'installer' | 'disk'
+  arch?: 'x86_64' | 'arm64'
+  source_mode?: 'offline' | 'apple' | 'installer' | 'disk' | 'ipsw'
+  ipsw?: string
   disk_mode?: 'copy' | 'in-place'
   disk_controller?: 'nvme' | 'ahci' | 'virtio'
   graphics: 'reims-vgpu' | 'vmware-svga'
@@ -105,7 +107,7 @@ export type TaskStatus = 'running' | 'done' | 'failed' | 'canceled'
 
 /** A tracked long-running job pushed as "reims:task" (internal/app/tasks.go). */
 export type Task = Model<app.Task> & {
-  kind: 'installer-download' | 'vm-create' | string
+  kind: 'installer-download' | 'ipsw-download' | 'vm-create' | string
   status: TaskStatus
 }
 

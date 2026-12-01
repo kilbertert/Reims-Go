@@ -8,13 +8,14 @@ param(
     [Parameter(Mandatory)] [string]$Objcopy
 )
 $ErrorActionPreference = 'Stop'
-$programs = @('bin/reims-ctl.exe', 'bin/reims-util.exe', 'qemu/bin/qemu-system-x86_64.exe',
+$programs = @('bin/reims-ctl.exe', 'bin/reims-util.exe', 'bin/reims-restore.exe',
+              'qemu/bin/qemu-system-x86_64.exe', 'qemu/bin/qemu-system-aarch64.exe',
               'qemu/bin/qemu-img.exe', 'qemu/bin/reims-vgpu-compile.exe')
 
 # Omit only the paths tested with the x64 launcher. Keep new upstream files,
 # in particular dynamically loaded video drivers, ROMs, and license notices.
-$tools = @('bin/qemu-system-x86_64w.exe', 'bin/elf2dmp.exe', 'bin/qemu-edid.exe',
-           'bin/qemu-io.exe', 'bin/qemu-nbd.exe', 'bin/qemu-storage-daemon.exe')
+$tools = @('bin/qemu-system-x86_64w.exe', 'bin/qemu-system-aarch64w.exe', 'bin/elf2dmp.exe',
+           'bin/qemu-edid.exe', 'bin/qemu-io.exe', 'bin/qemu-nbd.exe', 'bin/qemu-storage-daemon.exe')
 foreach ($file in Get-ChildItem -LiteralPath $QemuDir -Recurse -Force -File) {
     $rel = [IO.Path]::GetRelativePath($QemuDir, $file.FullName).Replace('\', '/')
     if ($rel -in $tools) { continue }

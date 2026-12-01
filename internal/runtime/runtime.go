@@ -27,9 +27,10 @@ type Manifest struct {
 	UpstreamRepo  string            `json:"upstream_repo"`
 	Commit        string            `json:"commit"`
 	FullCommit    string            `json:"full_commit"`
-	QemuVersion   string            `json:"qemu_version"`
-	UtilVersion   string            `json:"util_version"`
-	BuiltAt       string            `json:"built_at"`
+	QemuVersion    string            `json:"qemu_version"`
+	UtilVersion    string            `json:"util_version"`
+	RestoreVersion string            `json:"restore_version,omitempty"`
+	BuiltAt        string            `json:"built_at"`
 	FileCount     int               `json:"file_count"`
 	DLLCount      int               `json:"dll_count"`
 	RawBytes      ByteCount         `json:"raw_bytes"`
@@ -74,11 +75,12 @@ type Patch struct {
 }
 
 type Installed struct {
-	Kind     string   `json:"kind,omitempty"`
-	Commit   string   `json:"commit"`
-	Dir      string   `json:"dir"`
-	Active   bool     `json:"active"`
-	Manifest Manifest `json:"manifest"`
+	Kind          string   `json:"kind,omitempty"`
+	Commit        string   `json:"commit"`
+	Dir           string   `json:"dir"`
+	Active        bool     `json:"active"`
+	SupportsArm64 bool     `json:"supports_arm64"`
+	Manifest      Manifest `json:"manifest"`
 }
 
 func (r Installed) ReimsCtlPath() string {
@@ -97,8 +99,24 @@ func (r Installed) ReimsUtilPath() string {
 	return filepath.Join(r.Dir, "bin", name)
 }
 
+func (r Installed) ReimsRestorePath() string {
+	name := "reims-restore"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(r.Dir, "bin", name)
+}
+
 func (r Installed) QemuPath() string {
 	name := "qemu-system-x86_64"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(r.Dir, "qemu", "bin", name)
+}
+
+func (r Installed) QemuAarch64Path() string {
+	name := "qemu-system-aarch64"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
@@ -111,6 +129,17 @@ func (r Installed) QemuImgPath() string {
 		name += ".exe"
 	}
 	return filepath.Join(r.Dir, "qemu", "bin", name)
+}
+
+// HasArm64 reports whether this installed runtime ships both qemu-system-aarch64
+// and reims-restore (required for running Apple Silicon macOS 14-27+ under TCG).
+func (r Installed) HasArm64() bool {
+	if strings.TrimSpace(r.Dir) == "" {
+		return r.Manifest.HasCapability("arm64-tcg")
+	}
+	stQ, errQ := os.Stat(r.QemuAarch64Path())
+	stR, errR := os.Stat(r.ReimsRestorePath())
+	return errQ == nil && !stQ.IsDir() && errR == nil && !stR.IsDir()
 }
 
 // List returns all valid portable runtimes installed under cfg.RuntimesDir().
@@ -136,13 +165,15 @@ func List(cfg *config.Config) ([]Installed, error) {
 				commit = e.Name()
 			}
 			kind := m.EffectiveKind()
-			out = append(out, Installed{
+			inst := Installed{
 				Kind:     kind,
 				Commit:   commit,
 				Dir:      dir,
 				Active:   kind == DefaultKind && commit == cfg.ActiveRuntime,
 				Manifest: m,
-			})
+			}
+			inst.SupportsArm64 = inst.HasArm64()
+			out = append(out, inst)
 			continue
 		}
 		// Check nested kind directory: runtimes/<kind>/<version>/manifest.json
@@ -168,13 +199,15 @@ func List(cfg *config.Config) ([]Installed, error) {
 				kind = e.Name()
 				m.Kind = kind
 			}
-			out = append(out, Installed{
+			inst := Installed{
 				Kind:     kind,
 				Commit:   commit,
 				Dir:      subDir,
 				Active:   (kind == DefaultKind && commit == cfg.ActiveRuntime) || (kind+"/"+commit) == cfg.ActiveRuntime,
 				Manifest: m,
-			})
+			}
+			inst.SupportsArm64 = inst.HasArm64()
+			out = append(out, inst)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -388,13 +421,15 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 	if err := os.Rename(bundleDir, finalDir); err != nil {
 		return nil, fmt.Errorf("activate runtime dir: %w", err)
 	}
-	return &Installed{
+	inst := &Installed{
 		Kind:     kind,
 		Commit:   m.Commit,
 		Dir:      finalDir,
 		Active:   kind == DefaultKind,
 		Manifest: m,
-	}, nil
+	}
+	inst.SupportsArm64 = inst.HasArm64()
+	return inst, nil
 }
 
 // isSafeRuntimeSegment guards filepath.Join + os.RemoveAll against manifest

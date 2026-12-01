@@ -106,6 +106,10 @@ export function DownloadAppUpdate() {
   return window['go']['app']['App']['DownloadAppUpdate']();
 }
 
+export function DownloadIPSW(arg1) {
+  return window['go']['app']['App']['DownloadIPSW'](arg1);
+}
+
 export function DownloadInstaller(arg1) {
   return window['go']['app']['App']['DownloadInstaller'](arg1);
 }
@@ -128,6 +132,10 @@ export function EnterRecovery(arg1) {
 
 export function ExportDiagnostics(arg1) {
   return window['go']['app']['App']['ExportDiagnostics'](arg1);
+}
+
+export function FinishEACS(arg1) {
+  return window['go']['app']['App']['FinishEACS'](arg1);
 }
 
 export function FinishInstall(arg1) {
@@ -224,6 +232,10 @@ export function LinkPluginDev(arg1) {
 
 export function ListDrivers() {
   return window['go']['app']['App']['ListDrivers']();
+}
+
+export function ListIPSWReleases() {
+  return window['go']['app']['App']['ListIPSWReleases']();
 }
 
 export function ListInstallers() {

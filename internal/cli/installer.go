@@ -17,7 +17,7 @@ import (
 
 func cmdInstaller(cfg *config.Config, loc i18n.Locale, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: reims-go installer <list|download|cached|delete>")
+		return errors.New("usage: reims-go installer <list|download|ipsw-list|ipsw-download|cached|delete>")
 	}
 	active, err := rt.ResolveActive(cfg)
 	if err != nil {
@@ -50,6 +50,39 @@ func cmdInstaller(cfg *config.Config, loc i18n.Locale, args []string) error {
 		bar.finish()
 		if errors.Is(err, context.Canceled) {
 			fmt.Println(i18n.T(loc, "installer.paused", args[1]))
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Println(i18n.T(loc, "installer.done", res.Version, res.Image))
+		return nil
+
+	case "ipsw-list":
+		list, err := c.ListIPSW(ctx, stepPrinter())
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%-10s %-9s %-14s %9s\n", "VERSION", "BUILD", "TITLE", "SIZE")
+		for _, r := range list {
+			sz := "-"
+			if r.Size > 0 {
+				sz = humanBytes(r.Size)
+			}
+			fmt.Printf("%-10s %-9s %-14s %9s\n", r.Version, r.Build, r.Title, sz)
+		}
+		return nil
+
+	case "ipsw-download":
+		spec := "latest"
+		if len(args) >= 2 {
+			spec = args[1]
+		}
+		bar := newProgressLine()
+		res, err := c.DownloadIPSW(ctx, spec, bar.update)
+		bar.finish()
+		if errors.Is(err, context.Canceled) {
+			fmt.Println(i18n.T(loc, "installer.paused", spec))
 			return nil
 		}
 		if err != nil {

@@ -43,6 +43,7 @@ export interface WizardDraft {
 interface Props {
   locale: Locale
   host: HostReport
+  activeRuntimeSupportsArm64?: boolean
   draft?: WizardDraft | null
   onClose: () => void
   /** Called with the cleaned payload; the caller runs the create in the background. */
@@ -53,7 +54,7 @@ const REVIEW_STEP = 5
 
 // Which wizard step owns each ValidationIssue.field (internal/driver/reims/reims.go ValidateCreate).
 const STEP_OF_FIELD: Record<string, number> = {
-  installer: 1, disk: 1, macos: 1, guest_lang: 1,
+  arch: 1, ipsw: 1, installer: 1, disk: 1, macos: 1, guest_lang: 1,
   cpus: 2, memory: 2,
   disk_size: 3, disk_controller: 3,
   graphics: 4, gpu: 4, resolution: 4, displays: 4, ssh_port: 4,
@@ -68,7 +69,12 @@ const SOURCES: { mode: 'offline' | 'apple' | 'installer' | 'disk'; icon: LucideI
   { mode: 'disk', icon: HardDrive, title: 'srcDiskTitle', sub: 'srcDiskSub' },
 ]
 
-export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, onSubmit }) => {
+const ARM64_SOURCES: { mode: 'ipsw' | 'installer'; icon: LucideIcon; title: I18nKey; sub: I18nKey }[] = [
+  { mode: 'ipsw', icon: CloudDownload, title: 'srcIpswCatalogTitle', sub: 'srcIpswCatalogSub' },
+  { mode: 'installer', icon: Disc3, title: 'srcIpswFileTitle', sub: 'srcIpswFileSub' },
+]
+
+export const CreateWizard: React.FC<Props> = ({ locale, host, activeRuntimeSupportsArm64, draft, onClose, onSubmit }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [step, setStep] = useState(draft?.step ?? 1)
   // Once the user has reached the review step, keep validating so step markers stay current.
@@ -93,10 +99,12 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
   const [opts, setOpts] = useState<CreateOpts>(draft?.opts ?? {
     name: 'macos-tahoe',
     dir: '',
+    arch: 'x86_64',
     // Offline by default: one exact release that installs with no network
     // (roadmap M2.3; `reims-ctl create --help`, upstream 3731afd).
     source_mode: 'offline',
     macos: '',
+    ipsw: '',
     offline: true,
     installer: '',
     cpus: recommendedCPUs(host),
@@ -121,9 +129,27 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
     start: true,
   })
   const set = (patch: Partial<CreateOpts>) => setOpts((o) => ({ ...o, ...patch }))
+  const isArm64 = opts.arch === 'arm64'
 
   const buildPayload = (): CreateOpts => {
-    const p: CreateOpts = { ...opts, offline: opts.source_mode === 'offline' }
+    if (opts.arch === 'arm64') {
+      const p: CreateOpts = {
+        ...opts,
+        arch: 'arm64',
+        offline: false,
+        macos: '',
+        installer: '',
+        disk: '',
+        disk_controller: undefined,
+        guest_lang: '',
+        graphics: 'reims-vgpu',
+      }
+      if (p.source_mode === 'ipsw' && !p.ipsw) {
+        p.ipsw = ipswReleases?.[0]?.version ?? 'latest'
+      }
+      return p
+    }
+    const p: CreateOpts = { ...opts, arch: 'x86_64', ipsw: '', offline: opts.source_mode === 'offline' }
     if (p.source_mode === 'offline') {
       p.installer = ''
       p.disk = ''
@@ -147,10 +173,12 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
 
   // Offline releases come from Apple's catalog (a few seconds); downloaded ones are marked.
   const [releases, setReleases] = useState<Release[] | null>(null)
+  const [ipswReleases, setIpswReleases] = useState<Release[] | null>(null)
   const [cached, setCached] = useState<CachedInstaller[]>([])
   const [releasesErr, setReleasesErr] = useState('')
+  const [ipswErr, setIpswErr] = useState('')
   useEffect(() => {
-    if (opts.source_mode !== 'offline' || releases) return
+    if (isArm64 || opts.source_mode !== 'offline' || releases) return
     let live = true
     api.ListInstallers().then((l) => { if (live) setCached(l ?? []) }).catch(() => {})
     api.ListOfflineReleases()
@@ -161,11 +189,60 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
       })
       .catch((e) => { if (live) setReleasesErr(String(e).replace(/^Error:\s*/, '')) })
     return () => { live = false }
-  }, [opts.source_mode])
+  }, [isArm64, opts.source_mode])
+  useEffect(() => {
+    if (!isArm64 || opts.source_mode !== 'ipsw' || ipswReleases) return
+    let live = true
+    api.ListInstallers().then((l) => { if (live) setCached(l ?? []) }).catch(() => {})
+    api.ListIPSWReleases()
+      .then((list) => {
+        if (!live) return
+        setIpswReleases(list ?? [])
+        if (!opts.ipsw && list && list.length > 0) set({ ipsw: list[0].version })
+      })
+      .catch((e) => { if (live) setIpswErr(String(e).replace(/^Error:\s*/, '')) })
+    return () => { live = false }
+  }, [isArm64, opts.source_mode])
   const isCached = (v: string) => cached.some((c) => c.kind === 'offline' && !c.partial && c.version === v)
+  const isIpswCached = (v: string) => cached.some((c) => c.kind === 'ipsw' && !c.partial && c.version === v)
   const chosenRelease = releases?.find((r) => r.version === opts.macos)
+  const chosenIpsw = ipswReleases?.find((r) => r.version === opts.ipsw)
   // reims-util pre-allocates the whole image as it starts (19.7 GB for an 18.4 GB release, measured).
   const needGB = chosenRelease && !isCached(chosenRelease.version) ? Math.ceil((chosenRelease.size * 1.1) / 1e9) : 0
+  const needIpswGB = chosenIpsw && !isIpswCached(chosenIpsw.version) && chosenIpsw.size > 0
+    ? Math.ceil((chosenIpsw.size * 1.1) / 1e9)
+    : 0
+
+  const switchArch = (nextArch: 'x86_64' | 'arm64') => {
+    if (nextArch === (opts.arch ?? 'x86_64')) return
+    if (nextArch === 'arm64') {
+      set({
+        arch: 'arm64',
+        name: opts.name === 'macos-tahoe' ? 'macos-27' : opts.name,
+        source_mode: 'ipsw',
+        offline: false,
+        macos: '',
+        installer: '',
+        disk: '',
+        ipsw: ipswReleases?.[0]?.version ?? '',
+        graphics: 'reims-vgpu',
+        network: true,
+        guest_lang: '',
+      })
+    } else {
+      set({
+        arch: 'x86_64',
+        name: opts.name === 'macos-27' ? 'macos-tahoe' : opts.name,
+        source_mode: 'offline',
+        offline: true,
+        ipsw: '',
+        installer: '',
+        macos: releases?.[0]?.version ?? '',
+        network: false,
+        guest_lang: opts.guest_lang || defaultGuestLang(locale),
+      })
+    }
+  }
 
   useEffect(() => {
     if (!reviewed && step !== REVIEW_STEP) return
@@ -191,8 +268,9 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
     if (dir) set({ dir })
   }
 
-  const pickFile = async (field: 'installer' | 'disk', pattern: string) => {
-    const f = await api.PickFile(tr(field === 'installer' ? 'sourceInstaller' : 'sourceDisk'), pattern)
+  const pickFile = async (field: 'installer' | 'disk' | 'ipsw', pattern: string) => {
+    const labelKey: I18nKey = field === 'disk' ? 'sourceDisk' : field === 'ipsw' ? 'srcIpswFileTitle' : 'sourceInstaller'
+    const f = await api.PickFile(tr(labelKey), pattern)
     if (f) set({ [field]: f })
   }
 
@@ -278,8 +356,33 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
               </div>
             ) : (
             <>
+            <SetGroup>
+              <SetRow
+                title={tr('archLabel')}
+                desc={isArm64 ? tr('archArm64Sub') : tr('archX64Sub')}
+                control={
+                  <Segmented
+                    label={tr('archLabel')}
+                    value={(opts.arch ?? 'x86_64') as 'x86_64' | 'arm64'}
+                    onChange={switchArch}
+                    options={[
+                      { value: 'x86_64' as const, label: tr('archX64Title') },
+                      { value: 'arm64' as const, label: tr('archArm64Title') },
+                    ]}
+                  />
+                }
+              />
+            </SetGroup>
+
+            {isArm64 && activeRuntimeSupportsArm64 === false && (
+              <div className="notice notice-error" role="alert">{tr('arm64RuntimeMissing')}</div>
+            )}
+            {isArm64 && (
+              <div className="notice notice-info">{tr('arm64TcgNotice')}</div>
+            )}
+
             <div className="source-cards" role="radiogroup" aria-label={tr('step1')}>
-              {SOURCES.map((s) => {
+              {(isArm64 ? ARM64_SOURCES : SOURCES).map((s) => {
                 const Icon = s.icon
                 const on = opts.source_mode === s.mode
                 return (
@@ -288,7 +391,11 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
                       type="radio"
                       name="source"
                       checked={on}
-                      onChange={() => set({
+                      onChange={() => set(isArm64 ? {
+                        source_mode: s.mode,
+                        network: true,
+                        ...(s.mode === 'ipsw' ? { ipsw: ipswReleases?.[0]?.version ?? '' } : { ipsw: '' }),
+                      } : {
                         source_mode: s.mode,
                         network: s.mode !== 'offline',
                         ...(s.mode === 'apple' ? { macos: 'tahoe' } : {}),
@@ -298,7 +405,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
                     <span className={`source-icon source-icon-${s.mode}`} aria-hidden="true"><Icon size={20} /></span>
                     <span className="source-title">
                       {tr(s.title)}
-                      {s.mode === 'offline' && <span className="badge badge-accent">{tr('recommendedBadge')}</span>}
+                      {(s.mode === 'offline' || s.mode === 'ipsw') && <span className="badge badge-accent">{tr('recommendedBadge')}</span>}
                     </span>
                     <span className="source-sub">{tr(s.sub)}</span>
                   </label>
@@ -307,13 +414,53 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
             </div>
 
             <SetGroup>
-              {opts.source_mode === 'apple' && (
+              {isArm64 && opts.source_mode === 'ipsw' && (
+                <SetRow
+                  title={tr('macosVersion')}
+                  desc={ipswErr
+                    ? <span className="warn-text">{tr('ipswListFailedDetail', { err: ipswErr })}</span>
+                    : needIpswGB > 0 && host.free_disk_gb > 0 && host.free_disk_gb < needIpswGB + 10
+                      ? <span className="warn-text">{tr('offlineSpaceWarn', { free: host.free_disk_gb.toFixed(0), need: needIpswGB })}</span>
+                      : tr('ipswHint')}
+                  control={!ipswReleases
+                    ? <span className="muted">{ipswErr ? '—' : tr('ipswLoading')}</span>
+                    : (
+                      <PopupSelect
+                        id="vm-ipsw-release"
+                        label={tr('macosVersion')}
+                        value={opts.ipsw ?? ''}
+                        onChange={(ipsw) => set({ ipsw })}
+                        options={ipswReleases.map((r) => ({
+                          value: r.version,
+                          label: `macOS ${r.version}`,
+                          detail: [
+                            r.build || '',
+                            r.size > 0 ? `${(r.size / 1e9).toFixed(1)} GB` : '',
+                            isIpswCached(r.version) ? tr('offlineCached') : '',
+                          ].filter(Boolean).join(' · ') || undefined,
+                        }))}
+                      />
+                    )}
+                />
+              )}
+              {isArm64 && opts.source_mode === 'installer' && (
+                <SetRow
+                  title={tr('srcIpswFileTitle')}
+                  desc={opts.ipsw ? <span className="mono path-text" title={opts.ipsw}>{opts.ipsw}</span> : tr('wizNoFile')}
+                  control={
+                    <Button onClick={() => pickFile('ipsw', '*.ipsw')}>
+                      {tr('wizChooseFile')}
+                    </Button>
+                  }
+                />
+              )}
+              {!isArm64 && opts.source_mode === 'apple' && (
                 <SetRow
                   title={tr('macosVersion')}
                   control={<PopupSelect id="vm-macos" label={tr('macosVersion')} value={opts.macos} onChange={(macos) => set({ macos })} options={[{ value: 'tahoe', label: 'macOS Tahoe' }]} />}
                 />
               )}
-              {opts.source_mode === 'offline' && (
+              {!isArm64 && opts.source_mode === 'offline' && (
                 <SetRow
                   title={tr('macosVersion')}
                   desc={releasesErr
@@ -338,7 +485,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
                     )}
                 />
               )}
-              {(opts.source_mode === 'installer' || opts.source_mode === 'disk') && (() => {
+              {!isArm64 && (opts.source_mode === 'installer' || opts.source_mode === 'disk') && (() => {
                 const isInstaller = opts.source_mode === 'installer'
                 const file = (isInstaller ? opts.installer : opts.disk) ?? ''
                 return (
@@ -356,19 +503,21 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
                   />
                 )
               })()}
-              <SetRow
-                title={tr('guestLangShort')}
-                desc={tr('guestLangHint')}
-                control={
-                  <PopupSelect
-                    id="vm-guest-lang"
-                    label={tr('guestLangShort')}
-                    value={opts.guest_lang || defaultGuestLang(locale)}
-                    onChange={(guest_lang) => set({ guest_lang })}
-                    options={GUEST_LANG_PRESETS.map((p) => splitLangLabel(p.value, locale === 'zh-CN' ? p.zh : p.en))}
-                  />
-                }
-              />
+              {!isArm64 && (
+                <SetRow
+                  title={tr('guestLangShort')}
+                  desc={tr('guestLangHint')}
+                  control={
+                    <PopupSelect
+                      id="vm-guest-lang"
+                      label={tr('guestLangShort')}
+                      value={opts.guest_lang || defaultGuestLang(locale)}
+                      onChange={(guest_lang) => set({ guest_lang })}
+                      options={GUEST_LANG_PRESETS.map((p) => splitLangLabel(p.value, locale === 'zh-CN' ? p.zh : p.en))}
+                    />
+                  }
+                />
+              )}
             </SetGroup>
             </>
             )}
@@ -451,22 +600,26 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
                 }
               />
             )}
-            <SetRow
-              title={tr('diskController')}
-              desc={tr('diskControllerNvmeHint')}
-              control={
-                <Segmented
-                  label={tr('diskController')}
-                  value={opts.disk_controller ?? 'nvme'}
-                  onChange={(disk_controller) => set({ disk_controller })}
-                  options={[
-                    { value: 'nvme' as const, label: 'NVMe' },
-                    { value: 'ahci' as const, label: 'SATA' },
-                    ...(opts.source_mode === 'disk' ? [{ value: 'virtio' as const, label: 'VirtIO' }] : []),
-                  ]}
-                />
-              }
-            />
+            {isArm64 ? (
+              <div className="notice">{tr('arm64DiskFixedNote')}</div>
+            ) : (
+              <SetRow
+                title={tr('diskController')}
+                desc={tr('diskControllerNvmeHint')}
+                control={
+                  <Segmented
+                    label={tr('diskController')}
+                    value={opts.disk_controller ?? 'nvme'}
+                    onChange={(disk_controller) => set({ disk_controller })}
+                    options={[
+                      { value: 'nvme' as const, label: 'NVMe' },
+                      { value: 'ahci' as const, label: 'SATA' },
+                      ...(opts.source_mode === 'disk' ? [{ value: 'virtio' as const, label: 'VirtIO' }] : []),
+                    ]}
+                  />
+                }
+              />
+            )}
           </SetGroup>
         )}
 
@@ -476,10 +629,12 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
               <SetRow
                 title={tr('graphicsBackend')}
                 desc={opts.graphics === 'vmware-svga' ? tr('graphicsSvgaDesc') : tr('graphicsReimsDesc')}
+                disabled={isArm64}
+                reason={tr('arm64VgpuOnlyReason')}
                 control={
                   <Segmented
                     label={tr('graphicsBackend')}
-                    value={opts.graphics}
+                    value={isArm64 ? 'reims-vgpu' : opts.graphics}
                     onChange={(graphics) => set({ graphics })}
                     options={[
                       { value: 'reims-vgpu' as const, label: tr('graphicsReimsShort') },
@@ -497,14 +652,19 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
                     <span className="warn-text">{tr('gpuUnavailableHint')}</span>
                   ) : selectedGPUHint ? (
                     <span className="warn-text">
-                      {selectedGPUHint}{' '}
-                      <button
-                        type="button"
-                        className="link-btn"
-                        onClick={() => set({ graphics: 'vmware-svga' })}
-                      >
-                        {tr('gpuSwitchSvga')}
-                      </button>
+                      {selectedGPUHint}
+                      {!isArm64 && (
+                        <>
+                          {' '}
+                          <button
+                            type="button"
+                            className="link-btn"
+                            onClick={() => set({ graphics: 'vmware-svga' })}
+                          >
+                            {tr('gpuSwitchSvga')}
+                          </button>
+                        </>
+                      )}
                     </span>
                   ) : undefined
                 }
@@ -658,7 +818,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, draft, onClose, on
         ) : (
           <Button
             variant="primary"
-            disabled={checking || !!err || issues.length > 0 || !cmdPreview}
+            disabled={checking || !!err || issues.length > 0 || !cmdPreview || (isArm64 && activeRuntimeSupportsArm64 === false)}
             title={tr('createStartedHint')}
             onClick={handleCreate}
           >
@@ -694,13 +854,18 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
   const [copied, setCopied] = useState(false)
   const onOff = (b?: boolean) => tr(b ? 'summaryOn' : 'off')
 
-  const source = opts.source_mode === 'offline'
-    ? tr('summaryOfflineSource', { v: opts.macos ?? '' })
-    : opts.source_mode === 'apple'
-    ? tr('summaryAppleSource', { v: opts.macos === 'tahoe' ? 'macOS 26 Tahoe' : (opts.macos ?? '') })
-    : opts.source_mode === 'installer'
-      ? tr('summaryInstallerSource', { file: fileName(opts.installer) })
-      : tr('summaryDiskSource', { file: fileName(opts.disk) })
+  const isArm64 = opts.arch === 'arm64'
+  const source = isArm64
+    ? opts.source_mode === 'ipsw'
+      ? tr('summaryIpswSource', { v: opts.ipsw || 'latest' })
+      : tr('summaryIpswFileSource', { file: fileName(opts.ipsw) })
+    : opts.source_mode === 'offline'
+      ? tr('summaryOfflineSource', { v: opts.macos ?? '' })
+      : opts.source_mode === 'apple'
+      ? tr('summaryAppleSource', { v: opts.macos === 'tahoe' ? 'macOS 26 Tahoe' : (opts.macos ?? '') })
+      : opts.source_mode === 'installer'
+        ? tr('summaryInstallerSource', { file: fileName(opts.installer) })
+        : tr('summaryDiskSource', { file: fileName(opts.disk) })
 
   const res = (opts.resolution ?? '').replace(/x/i, ' × ')
   const graphicsRows: Row[] = opts.graphics === 'reims-vgpu'
@@ -715,8 +880,9 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
       step: 1,
       title: 'step1',
       rows: [
+        { label: tr('archLabel'), value: isArm64 ? tr('archArm64Title') : tr('archX64Title') },
         { label: tr('summarySource'), value: source },
-        { label: tr('guestLangShort'), value: guestLangLabel(locale, opts.guest_lang) },
+        ...(!isArm64 ? [{ label: tr('guestLangShort'), value: guestLangLabel(locale, opts.guest_lang) }] : []),
       ],
     },
     {
@@ -734,7 +900,7 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
         ...(opts.source_mode !== 'disk'
           ? [{ label: tr('diskSize'), value: tr('summaryDiskGrow', { size: formatMemory(opts.disk_size ?? '') }) }]
           : [{ label: tr('diskMode'), value: tr(opts.disk_mode === 'in-place' ? 'diskModeInPlace' : 'diskModeCopy') }]),
-        { label: tr('diskController'), value: controllerLabel(opts.disk_controller ?? 'nvme') },
+        ...(!isArm64 ? [{ label: tr('diskController'), value: controllerLabel(opts.disk_controller ?? 'nvme') }] : []),
       ],
     },
     {

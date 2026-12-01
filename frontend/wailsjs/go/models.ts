@@ -1645,8 +1645,10 @@ export namespace reims {
 	export class CreateOpts {
 	    name: string;
 	    dir?: string;
+	    arch?: string;
 	    source_mode?: string;
 	    macos?: string;
+	    ipsw?: string;
 	    offline?: boolean;
 	    installer?: string;
 	    cpus?: number;
@@ -1676,8 +1678,10 @@ export namespace reims {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
 	        this.dir = source["dir"];
+	        this.arch = source["arch"];
 	        this.source_mode = source["source_mode"];
 	        this.macos = source["macos"];
+	        this.ipsw = source["ipsw"];
 	        this.offline = source["offline"];
 	        this.installer = source["installer"];
 	        this.cpus = source["cpus"];
@@ -1808,11 +1812,15 @@ export namespace reims {
 	    name: string;
 	    state: string;
 	    kind: string;
+	    arch?: string;
 	    directory: string;
 	    cpus: number;
 	    memory: string;
 	    disk: string;
 	    disk_controller: string;
+	    aux?: string;
+	    ecid?: string;
+	    needs_eacs: boolean;
 	    graphics: string;
 	    display: string;
 	    displays: number;
@@ -1855,11 +1863,15 @@ export namespace reims {
 	        this.name = source["name"];
 	        this.state = source["state"];
 	        this.kind = source["kind"];
+	        this.arch = source["arch"];
 	        this.directory = source["directory"];
 	        this.cpus = source["cpus"];
 	        this.memory = source["memory"];
 	        this.disk = source["disk"];
 	        this.disk_controller = source["disk_controller"];
+	        this.aux = source["aux"];
+	        this.ecid = source["ecid"];
+	        this.needs_eacs = source["needs_eacs"];
 	        this.graphics = source["graphics"];
 	        this.display = source["display"];
 	        this.displays = source["displays"];
@@ -1958,6 +1970,7 @@ export namespace runtime {
 	    full_commit: string;
 	    qemu_version: string;
 	    util_version: string;
+	    restore_version?: string;
 	    built_at: string;
 	    file_count: number;
 	    dll_count: number;
@@ -1990,6 +2003,7 @@ export namespace runtime {
 	        this.full_commit = source["full_commit"];
 	        this.qemu_version = source["qemu_version"];
 	        this.util_version = source["util_version"];
+	        this.restore_version = source["restore_version"];
 	        this.built_at = source["built_at"];
 	        this.file_count = source["file_count"];
 	        this.dll_count = source["dll_count"];
@@ -2032,6 +2046,7 @@ export namespace runtime {
 	    commit: string;
 	    dir: string;
 	    active: boolean;
+	    supports_arm64: boolean;
 	    manifest: Manifest;
 	
 	    static createFrom(source: any = {}) {
@@ -2044,6 +2059,7 @@ export namespace runtime {
 	        this.commit = source["commit"];
 	        this.dir = source["dir"];
 	        this.active = source["active"];
+	        this.supports_arm64 = source["supports_arm64"];
 	        this.manifest = this.convertValues(source["manifest"], Manifest);
 	    }
 	

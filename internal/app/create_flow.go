@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/installer"
 	"github.com/Nwflower/reims-go/internal/opencore"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
@@ -27,10 +28,14 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 	if err != nil {
 		return err
 	}
+	arm64 := opts.IsArm64()
+	if arm64 && !active.HasArm64() {
+		return fmt.Errorf("%s", i18n.T(cfgCopy.Locale, "err.runtime_no_arm64"))
+	}
 	c := reims.NewClient(&cfgCopy, *active)
 
 	// Always defer starting to StartVM so commit-memory checks, Win10 cold-reboot
-	// QMP wiring, and Win11 WHPX nested-virt fallback apply uniformly.
+	// QMP wiring, ARM64 EACS automation, and Win11 WHPX nested-virt fallback apply uniformly.
 	startAfterCreate := opts.Start
 	opts.Start = false
 
@@ -46,24 +51,81 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 		a.emitLog(opts.Name, "Removed unfinished directory from an earlier interrupted create: "+removed)
 	}
 
-	// Pre-fetch OcBinaryData with an idle-read timeout so slow GitHub links do
-	// not trigger reims-util's 180s HTTP-200 truncate-and-restart loop.
-	if installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
-		loggedPrefetch := false
-		perr := installer.EnsureCachedAsset(ctx, cfgCopy.XDGCacheDir(), installer.OcBinaryDataAsset, nil, func(u installer.Update) {
-			if !loggedPrefetch && u.Kind == installer.KindStep {
-				loggedPrefetch = true
+	var ipswVersion string
+	if arm64 {
+		// Pre-fetch Ambrosia firmware via reims-go's proxy-aware client so
+		// reims-ctl finds ambrosia-0.1.3.bin cached without direct-socket failures.
+		if _, aerr := installer.EnsureAmbrosia(ctx, cfgCopy.XDGDataDir(), nil, func(u installer.Update) {
+			if u.Kind == installer.KindStep {
 				a.emitLog(opts.Name, opts.Name+": "+u.Message)
 			}
 			tasks.update(taskID, u)
-		})
-		if perr != nil {
-			if errors.Is(perr, context.Canceled) {
-				finishTask(perr)
+		}); aerr != nil {
+			if errors.Is(aerr, context.Canceled) {
+				finishTask(aerr)
 				a.emitLog(opts.Name, "Create canceled.")
-				return perr
+				return aerr
 			}
-			a.emitLog(opts.Name, "Pre-fetch OpenCore resources skipped (reims-ctl will retry): "+perr.Error())
+			a.emitLog(opts.Name, "Pre-fetch Ambrosia firmware skipped (reims-ctl will retry): "+aerr.Error())
+		}
+		if opts.SourceMode == "ipsw" {
+			ic := installer.NewClient(&cfgCopy, *active)
+			spec := strings.TrimSpace(opts.IPSW)
+			if spec == "" {
+				spec = strings.TrimSpace(opts.MacOS)
+			}
+			if spec == "" {
+				spec = "latest"
+			}
+			res, derr := ic.DownloadIPSW(ctx, spec, func(u installer.Update) {
+				if u.Kind == installer.KindStep || u.Kind == installer.KindNote {
+					a.emitLog(opts.Name, opts.Name+": "+u.Message)
+				}
+				tasks.update(taskID, u)
+			})
+			if derr != nil {
+				finishTask(derr)
+				if errors.Is(derr, context.Canceled) {
+					a.emitLog(opts.Name, "Create canceled (IPSW partial download kept for resume).")
+				} else {
+					a.emitLog(opts.Name, "IPSW download error: "+derr.Error())
+				}
+				return derr
+			}
+			opts.IPSW = res.Image
+			ipswVersion = res.Version
+		} else {
+			src := strings.TrimSpace(opts.IPSW)
+			if src == "" {
+				src = strings.TrimSpace(opts.Installer)
+			}
+			if src != "" {
+				desc := installer.Describe(filepath.Base(src))
+				if desc.Version != "" {
+					ipswVersion = desc.Version
+				}
+			}
+		}
+	} else {
+		// Pre-fetch OcBinaryData with an idle-read timeout so slow GitHub links do
+		// not trigger reims-util's 180s HTTP-200 truncate-and-restart loop.
+		if installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
+			loggedPrefetch := false
+			perr := installer.EnsureCachedAsset(ctx, cfgCopy.XDGCacheDir(), installer.OcBinaryDataAsset, nil, func(u installer.Update) {
+				if !loggedPrefetch && u.Kind == installer.KindStep {
+					loggedPrefetch = true
+					a.emitLog(opts.Name, opts.Name+": "+u.Message)
+				}
+				tasks.update(taskID, u)
+			})
+			if perr != nil {
+				if errors.Is(perr, context.Canceled) {
+					finishTask(perr)
+					a.emitLog(opts.Name, "Create canceled.")
+					return perr
+				}
+				a.emitLog(opts.Name, "Pre-fetch OpenCore resources skipped (reims-ctl will retry): "+perr.Error())
+			}
 		}
 	}
 
@@ -102,12 +164,20 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 			a.emitLog(opts.Name, fmt.Sprintf("Warning: could not apply post-create defaults (%s): %v", strings.Join(parts, ", "), serr))
 		}
 	}
-	guestLang := strings.TrimSpace(opts.GuestLang)
-	if guestLang == "" && opts.SourceMode != "disk" {
-		guestLang = opencore.DefaultGuestLang(cfgCopy.Locale)
+	guestLang := ""
+	if !arm64 {
+		guestLang = strings.TrimSpace(opts.GuestLang)
+		if guestLang == "" && opts.SourceMode != "disk" {
+			guestLang = opencore.DefaultGuestLang(cfgCopy.Locale)
+		}
 	}
 	release := ""
-	if opts.SourceMode != "disk" {
+	if arm64 {
+		release = strings.TrimSpace(ipswVersion)
+		if release == "" {
+			release = strings.TrimSpace(opts.MacOS)
+		}
+	} else if opts.SourceMode != "disk" {
 		release = strings.TrimSpace(opts.MacOS)
 	}
 	vmDir := ""

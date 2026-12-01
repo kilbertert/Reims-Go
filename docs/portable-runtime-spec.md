@@ -8,10 +8,10 @@
 
 `reims-vgpu` 的 Windows 运行时在二进制层面可以脱离 MSYS2、Rust 工具链与源码树独立运行：
 
-- **内嵌引导与驱动资源**：`reims-ctl.exe` 编译时已内嵌 `ReimsGraphics.rom` 与 Guest Kexts，运行时按内容哈希释放到 `<XDG_DATA_HOME>/reims-ctl/prebuilt/`。
-- **XDG 路径重定向**：传入 Windows 绝对路径格式的 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` 后，`reims-ctl` 与 `reims-util` 均遵守重定向，不写入 `%USERPROFILE%`（仅短路径 socket 使用 `%TEMP%\reims-ctl`）。
-- **QEMU 定位优先级**：`reims-ctl` 优先使用 `REIMS_CTL_QEMU` 指定的 `qemu-system-x86_64.exe`，并在同级目录定位 `qemu-img.exe`。
-- **版本强耦合约束**：`reims-ctl.exe`、`reims-util.exe` 与 `qemu/` 必须来自同一个上游 commit，作为单个版本目录原子安装与回滚，避免协议或内嵌 kext 错配。
+- **内嵌引导与驱动资源**：`reims-ctl.exe` 编译时已内嵌 `ReimsGraphics.rom`、x86-64 / `arm64e` Guest Kexts 及 Ambrosia 图形模块，运行时按内容哈希释放到 `<XDG_DATA_HOME>/reims-ctl/prebuilt/`。
+- **XDG 路径重定向**：传入 Windows 绝对路径格式的 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` 后，`reims-ctl`、`reims-util` 与 `reims-restore` 均遵守重定向，不写入 `%USERPROFILE%`（仅短路径 socket 使用 `%TEMP%\reims-ctl`）。
+- **QEMU 定位优先级**：`reims-ctl` 优先使用 `REIMS_CTL_QEMU`（支持目录或二进制路径，按 `q35-x86_64` / `vmapple-arm64` 自动解析同级 `qemu-system-x86_64.exe` / `qemu-system-aarch64.exe`），并在同级目录定位 `qemu-img.exe`。
+- **版本强耦合约束**：`reims-ctl.exe`、`reims-util.exe`、`reims-restore.exe` 与 `qemu/` 必须来自同一个上游 commit，作为单个版本目录原子安装与回滚，避免协议或内嵌 kext 错配。
 
 ---
 
@@ -27,13 +27,15 @@ reims-runtime-<commit>/
 ├── patches/            # 实际应用的全部补丁原文（与 manifest.json 一一对应）
 ├── bin/
 │   ├── reims-ctl.exe
-│   └── reims-util.exe
+│   ├── reims-util.exe
+│   └── reims-restore.exe
 └── qemu/
     ├── bin/
     │   ├── qemu-system-x86_64.exe
+    │   ├── qemu-system-aarch64.exe
     │   ├── qemu-img.exe
     │   ├── reims-vgpu-compile.exe
-    │   └── *.dll       # 自包含 CLANG64 与 libva/vaon12 运行库
+    │   └── *.dll       # 自包含 CLANG64、GnuTLS/libfdt 与 libva/vaon12 运行库
     └── share/          # x64 pc-bios / edk2 / keymaps 等数据文件
 ```
 
@@ -41,8 +43,8 @@ reims-runtime-<commit>/
 
 打包脚本 [`scripts/stage-runtime-binaries.ps1`](../scripts/stage-runtime-binaries.ps1) 执行两项体积优化，在缩小下载体积的同时保留完整调试能力：
 
-1. **裁剪非必要工具与异架构固件**：仅移除 Windows x64 启动器不会调用的 `qemu-system-x86_64w.exe`、`elf2dmp.exe`、`qemu-edid.exe`、`qemu-io.exe`、`qemu-nbd.exe`、`qemu-storage-daemon.exe`，以及 ARM64、RISC-V、LoongArch64 的 EDK2 固件与描述文件；完整保留 x64 固件、BIOS、ROM、keymaps、动态加载的 `libva` 视频驱动与全部 DLL。
-2. **独立发布调试符号**：使用 MSYS2 CLANG64 的 `llvm-objcopy` 从 5 个主可执行文件（`reims-ctl.exe`、`reims-util.exe`、`qemu-system-x86_64.exe`、`qemu-img.exe`、`reims-vgpu-compile.exe`）提取 `.debug` 符号并写入 GNU debug link，打包为同 Release 下的 `reims-runtime-symbols-<commit>.tar.zst`（客户端默认不下载符号包）。`manifest.json` 记录最终剥离后可执行文件的 SHA-256。
+1. **裁剪非必要工具与异架构固件**：仅移除 Windows x64 启动器不会调用的 `qemu-system-x86_64w.exe`、`qemu-system-aarch64w.exe`、`elf2dmp.exe`、`qemu-edid.exe`、`qemu-io.exe`、`qemu-nbd.exe`、`qemu-storage-daemon.exe`，以及非必需的 EDK2 固件与描述文件；完整保留 x64 固件、BIOS、ROM、keymaps、动态加载的 `libva` 视频驱动与全部 DLL。
+2. **独立发布调试符号**：使用 MSYS2 CLANG64 的 `llvm-objcopy` 从 7 个主可执行文件（`reims-ctl.exe`、`reims-util.exe`、`reims-restore.exe`、`qemu-system-x86_64.exe`、`qemu-system-aarch64.exe`、`qemu-img.exe`、`reims-vgpu-compile.exe`）提取 `.debug` 符号并写入 GNU debug link，打包为同 Release 下的 `reims-runtime-symbols-<commit>.tar.zst`（客户端默认不下载符号包）。`manifest.json` 记录最终剥离后可执行文件的 SHA-256 及 `capabilities`（如 `arm64-tcg`、`nested-virt-nonfatal`）。
 
 ### 2.3 用户数据目录与子进程环境
 

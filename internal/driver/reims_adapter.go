@@ -26,6 +26,16 @@ var ReimsMacOSCapabilities = []string{
 	CapRecovery,
 }
 
+// CapabilitiesForDetail returns the effective capabilities for a specific VM.
+// Apple Silicon vmapple-arm64 VMs boot via Ambrosia on a raw disk with Recovery
+// at the end of GPT, so OpenCore/Recovery/qcow2 snapshot/CoW/resize are omitted.
+func CapabilitiesForDetail(det reims.VMDetail) []string {
+	if det.IsArm64() {
+		return []string{CapQMP, CapSSH, CapGuestTools, CapAffinity}
+	}
+	return append([]string(nil), ReimsMacOSCapabilities...)
+}
+
 // ReimsMacOSDriver adapts internal/driver/reims into the generic Driver interface
 // as the compiled-in `builtin.driver.reims-macos` extension (§3.2, §5.3).
 type ReimsMacOSDriver struct {
@@ -111,7 +121,7 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (VMInfo, error
 		Memory:       det.Memory,
 		DiskSummary:  det.Disk,
 		Directory:    det.Directory,
-		Capabilities: d.Capabilities(),
+		Capabilities: CapabilitiesForDetail(det),
 		DriverData:   data,
 	}, nil
 }

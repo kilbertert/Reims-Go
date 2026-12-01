@@ -48,6 +48,7 @@ type HostCallbacks struct {
 	ValidateDriveConfig func(guesttools.VMConfig) guesttools.VMConfig
 	OnIMEText           func(target host.IMETarget, text string)
 	StartColdReboot  func(vmName, qmpAddr string)
+	StartEACSReset   func(vmName, qmpAddr string)
 	CancelColdReboot func(vmName string)
 	VMSharedDir            func(vmName string) string
 	GuestToolsImg          func(vmName string) string
@@ -168,7 +169,7 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 					if reims.HasGuestToolsArgs(p.ExtraArgs) && cb.GuestToolsImg != nil && err == nil {
 						imgPath := cb.GuestToolsImg(p.VMName)
 						if bErr := guesttools.BuildToolsDiskImage(imgPath, gtCfg); bErr == nil {
-							tokens := plugin.SplitShellTokens(reims.MergeGuestToolsArgs("", imgPath))
+							tokens := plugin.SplitShellTokens(reims.MergeGuestToolsArgsForArch("", imgPath, p.IsArm64))
 							intent.Args = append(intent.Args, plugin.ArgFragment{
 								PluginID: IDGuestTools,
 								Key:      "reimstools",

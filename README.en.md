@@ -54,6 +54,7 @@ Reims-Go is a Windows desktop app for [reims-vgpu](https://github.com/steelbrain
 ## Highlights
 
 - **GPU acceleration**: macOS Metal graphics run on your Windows GPU through Vulkan.
+- **Dual-architecture support**: runs macOS 11–26 natively via WHPX (x86-64), and also supports ARM64 macOS 14–27+ on x86-64 Windows via QEMU MTTCG + `reims-vgpu` with direct Apple IPSW downloads and automatic first-boot EACS completion (real-host timing and macOS 27 Guest Tools HFS+ mount pending verification).
 - **Nothing to compile**: download one exe and run it. The app installs the runtime for you, and switches to the GitCode mirror when GitHub is unreachable.
 - **No typing during install**: installers come straight from Apple. One click in Recovery types the install command, which erases the disk and starts installing.
 
@@ -130,10 +131,12 @@ Run `reims-go.exe` with no arguments to open the window, or with a subcommand to
 ```powershell
 reims-go doctor | Out-Host                    # Check your PC
 reims-go runtime fetch | Out-Host             # Install the runtime
-reims-go installer download tahoe | Out-Host  # Download an installer (resumable)
-reims-go vm create macos-tahoe | Out-Host     # Create a VM
-reims-go vm start macos-tahoe | Out-Host      # Start the VM
-reims-go vm stop macos-tahoe | Out-Host       # Shut down the VM
+reims-go installer download tahoe | Out-Host       # Download an x86-64 installer (resumable)
+reims-go vm create macos-tahoe | Out-Host          # Create an x86-64 VM (WHPX)
+reims-go installer ipsw-download latest | Out-Host # Download an ARM64 IPSW firmware (macOS 27+)
+reims-go vm create macos-27 --arch arm64 --ipsw latest | Out-Host # Create an ARM64 VM (TCG)
+reims-go vm start macos-tahoe | Out-Host           # Start the VM
+reims-go vm stop macos-tahoe | Out-Host            # Shut down the VM
 ```
 
 In PowerShell or cmd, add `| Out-Host` so the terminal waits for the command to finish. `reims-go help` lists every subcommand.

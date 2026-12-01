@@ -101,7 +101,7 @@ try {
         if ($LASTEXITCODE) { throw 'Cannot decompress symbols package' }
         $members = & (Join-Path $env:SystemRoot 'System32\tar.exe') -tf $symTar
         if ($LASTEXITCODE) { throw 'Cannot list symbols package' }
-        foreach ($rel in 'bin/reims-ctl.exe','bin/reims-util.exe','qemu/bin/qemu-system-x86_64.exe','qemu/bin/qemu-img.exe','qemu/bin/reims-vgpu-compile.exe') {
+        foreach ($rel in 'bin/reims-ctl.exe','bin/reims-util.exe','bin/reims-restore.exe','qemu/bin/qemu-system-x86_64.exe','qemu/bin/qemu-system-aarch64.exe','qemu/bin/qemu-img.exe','qemu/bin/reims-vgpu-compile.exe') {
             $hash = (Get-FileHash -LiteralPath (Join-Path $root $rel) -Algorithm SHA256).Hash
             if ($hash -ne $m.sha256.$rel) { throw "Manifest hash mismatch for $rel" }
             if ("$symbolsName/$rel.debug" -notin $members) { throw "Missing debug file for $rel" }
@@ -128,12 +128,32 @@ try {
     if ($proc.ExitCode -ne 0) { throw "qemu -device help exited $($proc.ExitCode): $err" }
     if ($out -notmatch 'reims-graphics-pci') { throw "qemu -device help does not list reims-graphics-pci`n$out`n$err" }
     Write-Host 'PASS  qemu-system-x86_64 -device help lists reims-graphics-pci (no MSYS2 on PATH)'
+    $armExe = Join-Path $qemuBin 'qemu-system-aarch64.exe'
+    foreach ($probe in @(
+        @{ Args = '-device help'; Match = 'reims-graphics-pci'; Desc = 'reims-graphics-pci device' },
+        @{ Args = '-machine help'; Match = '\bvmapple\b'; Desc = 'vmapple machine' }
+    )) {
+        $apsi = [Diagnostics.ProcessStartInfo]::new($armExe, $probe.Args)
+        $apsi.UseShellExecute = $false
+        $apsi.RedirectStandardOutput = $true
+        $apsi.RedirectStandardError = $true
+        $apsi.WorkingDirectory = $qemuBin
+        $apsi.Environment['PATH'] = $psi.Environment['PATH']
+        $aproc = [Diagnostics.Process]::Start($apsi)
+        $aerrTask = $aproc.StandardError.ReadToEndAsync()
+        $aout = $aproc.StandardOutput.ReadToEnd()
+        if (-not $aproc.WaitForExit(120000)) { $aproc.Kill(); throw "qemu-system-aarch64 $($probe.Args) timed out" }
+        $aerr = $aerrTask.Result
+        if ($aproc.ExitCode -ne 0) { throw "qemu-system-aarch64 $($probe.Args) exited $($aproc.ExitCode): $aerr" }
+        if ($aout -notmatch $probe.Match) { throw "qemu-system-aarch64 $($probe.Args) missing $($probe.Desc)`n$aout`n$aerr" }
+    }
+    Write-Host 'PASS  qemu-system-aarch64 lists reims-graphics-pci and vmapple (no MSYS2 on PATH)'
     if ($names.symbols) {
         $oldPath = $env:PATH
         $img = Join-Path $qemuBin 'qemu-img.exe'
         try {
             $env:PATH = $psi.Environment['PATH']
-            foreach ($exe in 'reims-ctl.exe','reims-util.exe') {
+            foreach ($exe in 'reims-ctl.exe','reims-util.exe','reims-restore.exe') {
                 & (Join-Path $root "bin/$exe") --version
                 if ($LASTEXITCODE) { throw "$exe --version failed ($LASTEXITCODE)" }
             }

@@ -60,6 +60,7 @@ export type VMAction =
   | 'screenshot'
   | 'eject'
   | 'finishInstall'
+  | 'finishEACS'
   | 'enterRecovery'
   | 'attachInstaller'
   | 'attachGuestTools'
@@ -134,7 +135,8 @@ export const VMPage: React.FC<Props> = ({
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const busy = busyAction !== undefined
   const running = state === 'running'
-  const installing = !!detail && (detail.has_installer || detail.recovery_mode)
+  const isArm64 = detail?.arch === 'arm64'
+  const installing = !!detail && !isArm64 && (detail.has_installer || detail.recovery_mode)
   const transitioning = state === 'starting' || state === 'stopping'
   // Polled here rather than in App so each tick re-renders only this page.
   const stats = useVMStats(name, running)
@@ -376,7 +378,7 @@ export const VMPage: React.FC<Props> = ({
           )}
           {detail && (
             <>
-              {installing ? (
+              {!isArm64 && (installing ? (
                 <Menu.Item className="menu-item" disabled={busy || transitioning} onSelect={() => onAction('finishInstall')}>
                   <LifeBuoy size={14} /> {tr('finishInstall')}
                 </Menu.Item>
@@ -389,7 +391,7 @@ export const VMPage: React.FC<Props> = ({
                     <CopyPlus size={14} /> {tr('cloneVM')}
                   </Menu.Item>
                 </>
-              )}
+              ))}
               <Menu.Item className="menu-item" onSelect={onOpenAffinity}>
                 <Cpu size={14} /> {tr('affinityMenu')}
               </Menu.Item>
@@ -450,10 +452,13 @@ export const VMPage: React.FC<Props> = ({
     const diskPct = diskKnown ? clampPct((stats!.disk_actual_bytes / stats!.disk_virtual_bytes) * 100) : 0
     const mem = formatMemory(detail.memory)
 
+    const cpuTipBase = live ? tr('specCPULiveTip', { n: detail.cpus, pct: Math.round(cpuPct) }) : tr('specCPUTip', { n: detail.cpus })
+    const diskCtl = isArm64 ? 'VirtIO' : controllerLabel(detail.disk_controller)
+
     specs.push(
       {
         key: 'cpu', label: tr('factCPU'), icon: <Cpu size={15} aria-hidden="true" />, value: tr('cores', { n: detail.cpus }),
-        tip: live ? tr('specCPULiveTip', { n: detail.cpus, pct: Math.round(cpuPct) }) : tr('specCPUTip', { n: detail.cpus }),
+        tip: isArm64 ? `${cpuTipBase} · ${tr('specArchArm64')}` : cpuTipBase,
         meter: { pct: cpuPct, tone: meterTone(cpuPct), idle: !live },
       },
       {
@@ -463,10 +468,10 @@ export const VMPage: React.FC<Props> = ({
       },
       {
         key: 'disk', label: tr('factDisk'), icon: <HardDrive size={15} aria-hidden="true" />,
-        value: diskKnown ? formatDiskUsage(stats!.disk_actual_bytes, stats!.disk_virtual_bytes) : controllerLabel(detail.disk_controller),
+        value: diskKnown ? formatDiskUsage(stats!.disk_actual_bytes, stats!.disk_virtual_bytes) : diskCtl,
         tip: diskKnown
-          ? tr('specDiskUsage', { ctl: controllerLabel(detail.disk_controller), used: formatBytes(stats!.disk_actual_bytes), max: formatBytes(stats!.disk_virtual_bytes) })
-          : tr('specDiskTip', { ctl: controllerLabel(detail.disk_controller) }),
+          ? tr('specDiskUsage', { ctl: diskCtl, used: formatBytes(stats!.disk_actual_bytes), max: formatBytes(stats!.disk_virtual_bytes) })
+          : tr('specDiskTip', { ctl: diskCtl }),
         meter: { pct: diskPct, tone: meterTone(diskPct, 85, 95), idle: !diskKnown },
       },
       {
@@ -495,6 +500,7 @@ export const VMPage: React.FC<Props> = ({
     if (!detail) return
     const rows = [
       `${tr('fieldKind')}: ${detail.kind || '—'}`,
+      `${tr('fieldArch')}: ${isArm64 ? tr('specArchArm64') : 'x86-64 · WHPX'}`,
       `${tr('fieldCPUModel')}: ${detail.cpu_model || 'auto'}`,
       `${tr('fieldGraphicsBackend')}: ${detail.graphics}`,
       ...(detail.gpu && detail.gpu !== 'auto' ? [`${tr('fieldICD')}: ${detail.gpu}`] : []),
@@ -648,7 +654,7 @@ export const VMPage: React.FC<Props> = ({
         </div>
       )}
 
-      {detail && !detail.has_installer && detail.disk_controller === 'ahci' && (
+      {detail && !isArm64 && !detail.has_installer && detail.disk_controller === 'ahci' && (
         <div className="notice notice-info">
           <span className="notice-main">
             <Info size={15} className="notice-icon" aria-hidden="true" />
@@ -658,6 +664,23 @@ export const VMPage: React.FC<Props> = ({
             {tr('upgradeToNVMe')}
           </Button>
         </div>
+      )}
+
+      {detail && isArm64 && detail.needs_eacs && (
+        <section className="card" aria-labelledby="eacs-title">
+          <h2 className="card-title" id="eacs-title">
+            {tr('eacsCardTitle')}{' '}
+            <span className="badge badge-warn">{tr('eacsCardBadge')}</span>
+          </h2>
+          <p className="card-desc">{tr(running ? 'eacsCardRunningDesc' : 'eacsCardStoppedDesc')}</p>
+          {!running && !transitioning && (
+            <div className="card-foot">
+              <Button busy={busyAction === 'finishEACS'} disabled={busy} onClick={() => onAction('finishEACS')}>
+                {tr('finishEACS')}
+              </Button>
+            </div>
+          )}
+        </section>
       )}
 
       {detail && installing && (!installGuideEnabled || state === 'stopped') && (() => {
@@ -1017,6 +1040,7 @@ export const VMPage: React.FC<Props> = ({
             <dl className="kv-list">
               <dt>{tr('fieldVMName')}</dt><dd className="mono">{name}</dd>
               <dt>{tr('fieldKind')}</dt><dd>{detail.kind || '—'}</dd>
+              <dt>{tr('fieldArch')}</dt><dd>{isArm64 ? tr('specArchArm64') : 'x86-64 · WHPX'}</dd>
               <dt>{tr('fieldCPUModel')}</dt><dd className="mono">{detail.cpu_model || 'auto'}</dd>
               <dt>{tr('fieldGraphicsBackend')}</dt><dd>{detail.graphics}</dd>
               {detail.gpu && detail.gpu !== 'auto' && (<><dt>{tr('fieldICD')}</dt><dd className="mono">{detail.gpu}</dd></>)}

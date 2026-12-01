@@ -20,6 +20,8 @@
 | [`reims-vgpu-cargo-lock.patch`](reims-vgpu-cargo-lock.patch) | `reims-vgpu` (`Cargo.lock`) | 补齐 `metal2vulkan` 三个 crate 的 `source` 锁定信息，使源码包与实际 Cargo 构建逐字节一致 | 仅用于构建可复现；上游补齐 `Cargo.lock` 后删除 |
 | [`reims-vgpu-win32-unicode-input.patch`](reims-vgpu-win32-unicode-input.patch) | `reims-vgpu` (`crates/reims-vgpu-window`) | 通过 `SDL_SetWindowsMessageHook` 在设置 `REIMS_GO_INPUT_URL`（仅限 `127.0.0.1`）时转发非物理按键的 `WM_CHAR`/`WM_UNICHAR`/`WM_IME_CHAR`，解决 Windows IME 与中文输入被吞 | 待编入 `alpha` 冒烟验证后提 PR |
 | [`reims-ctl-win32-random-bytes.patch`](reims-ctl-win32-random-bytes.patch) | `reims-vgpu` (`crates/reims-ctl/src/vm.rs`) | 修复 Windows 下打不开 `/dev/urandom` 时回退到低熵时间戳种子的缺陷，改用标准库 `RandomState`（底层调用 `ProcessPrng`）生成 MAC/ROM 随机字节 | `git apply --check` 通过；待编入 `alpha` 验证后提 PR |
+| [`reims-ctl-win32-arm64-tcg.patch`](reims-ctl-win32-arm64-tcg.patch) | `reims-vgpu` (`scripts/install-ctl.sh`、`crates/reims-ctl`) | 在 Windows x86-64 上启用 `vmapple-arm64`（MTTCG + `reims-graphics-pci` + `section_ram`）、构建 `qemu-system-aarch64.exe`（含 `--enable-gnutls` 与 DLL 打包）与 `reims-restore.exe`、内嵌 `arm64e` kexts 与 Ambrosia 图形模块，并支持 `REIMS_CTL_QEMU` 多架构解析 | `git apply --check` 通过；待编入 `alpha` 实机验证后提 PR |
+| [`reims-restore-win32-sparse-ntfs.patch`](reims-restore-win32-sparse-ntfs.patch) | `reims-vgpu` (`crates/reims-restore`) | 在 Windows NTFS 上创建/复制磁盘镜像前调用 `FSCTL_SET_SPARSE` 并用 `GetCompressedFileSizeW` 统计实际占用，避免 128 GiB ARM64 恢复写满 256 GiB 物理空间，同时补齐 `USERPROFILE` 缓存回退 | `git apply --check` 通过；待编入 `alpha` 实机验证后提 PR |
 | [`qemu-whpx-win10-compat.patch`](qemu-whpx-win10-compat.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 修复 Windows 10 19045 上两处 WHPX 必现崩溃（探测 TSC deadline 污染主分区、`WHvResetPartition` 未判空） | 已在 Win10 19045 真机验证并随稳定运行时发布；待提 PR |
 | [`qemu-whpx-win10-startup-ipis.patch`](qemu-whpx-win10-startup-ipis.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 在 Win10 开启 `kernel-irqchip` 且多核启动时经 `WHvRequestInterrupt` 转发 INIT/SIPI，避免 XNU 从核卡死（依赖上一项） | 8/12 核冷启动通过；客体软重启待验证，待提 PR |
 | [`qemu-whpx-nested-virt-nonfatal.patch`](qemu-whpx-nested-virt-nonfatal.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 部分 Win11 宿主设置嵌套虚拟化属性返回 `0x80370302` 时改为警告并清零特性位，保留 `kernel-irqchip=on` 加速（依赖前两项） | 待编入 `alpha` 并在 Win11 真机验证后提 PR |
@@ -38,6 +40,16 @@
 - **目标**：`steelbrain/reims-vgpu`（`crates/reims-ctl/src/vm.rs:849-864`）
 - **根因**：`random_bytes()` 在 `/dev/urandom` 不可用时退回 `纳秒时间 ^ (pid << 64)`。Windows 始终走此分支，导致新 VM 的 MAC 后 3 字节（OpenCore ROM）熵值极低且可预测。
 - **最小修复**：改用标准库 `std::collections::hash_map::RandomState`（Windows 上基于 `ProcessPrng`）派生随机字节，不引入额外依赖。
+
+### 3. `reims-ctl-win32-arm64-tcg.patch`
+- **目标**：`steelbrain/reims-vgpu`（基线 `3731afd`：`scripts/install-ctl.sh`、`crates/reims-ctl/build.rs`、`src/{host.rs,qemu.rs,install.rs,ipsw.rs,cli.rs,create.rs}`）
+- **根因**：上游已支持在 Linux x86-64 上通过 `qemu-system-aarch64` MTTCG + `vmapple` + `Ambrosia` + `reims-graphics-pci` 运行 ARM64 macOS 14–27，但 Windows x86-64 侧被门控为仅支持 `q35-x86_64`（未构建 `aarch64-softmmu` / `--enable-gnutls` / `reims-restore.exe`，未内嵌 `prebuilt-arm64e` 与 `Ambrosia` 图形模块，未给 `vmapple` 传递 Windows `section_ram`）。
+- **最小修复**：在 Windows x86-64 上放开 `Profile::VmappleArm64`（保持 `Q35X86_64` 为默认）、为 `vmapple` 启用 `memory-backend-ram,share=on`、按目标架构解析 `REIMS_CTL_QEMU` 同级可执行文件、并在 `install-ctl.sh` 中补齐 `aarch64-softmmu`、`gnutls`/`dtc`、多二进制 DLL 打包与 `reims-restore.exe` 安装。
+
+### 4. `reims-restore-win32-sparse-ntfs.patch`
+- **目标**：`steelbrain/reims-vgpu`（基线 `3731afd`：`crates/reims-restore/src/{sys/windows.rs,sys/unix.rs,pipeline.rs,main.rs}`）
+- **根因**：Windows NTFS 不会像 Unix 一样自动将 `set_len` 后的未写入区间作为稀疏空洞处理；`reims-restore` 创建 128 GiB `disk.img` 并在 EACS 前复制 `disk.pre-eacs` 会导致物理写入高达 256 GiB，`allocated()` 也直接返回逻辑大小。
+- **最小修复**：通过 `kernel32` 的 `DeviceIoControl(FSCTL_SET_SPARSE)` 标记稀疏文件，并用 `GetCompressedFileSizeW` 统计真实占用（零 Cargo 依赖变更），同时在 `default_cache()` 中对 Windows 回退读取 `USERPROFILE`。
 
 ### 3. `qemu-whpx-win10-compat.patch`
 - **建议 PR 标题**：`whpx: probe TSC deadline on throwaway partition and guard WHvResetPartition`

@@ -118,9 +118,12 @@ func printUsage(loc i18n.Locale) {
 		fmt.Println("  vm compact <name>          停机回收 .qcow2 磁盘未用空间")
 		fmt.Println("  vm start <name>            启动虚拟机：交给界面进程（未运行则在托盘拉起），带剪贴板与共享目录；指定 --data-root 时在本进程内启动")
 		fmt.Println("  vm stop|eject <name>       停止 / 弹出安装盘")
+		fmt.Println("  vm finish-eacs <name>      完成 ARM64 虚拟机首次 EACS 存储初始化后的 LocalPolicy 修复")
 		fmt.Println("  vm type <name> [文本]      把文本按美式键盘敲进运行中的虚拟机（不给文本则读标准输入）")
 		fmt.Println("  installer list             列出 Apple 提供的离线安装包版本（需联网）")
 		fmt.Println("  installer download <版本>  下载离线安装包（如 26.7.1、tahoe、latest；Ctrl+C 暂停，再次运行续传）")
+		fmt.Println("  installer ipsw-list        列出 Apple 提供的 ARM64 macOS IPSW 版本（如 macOS 27）")
+		fmt.Println("  installer ipsw-download <版本>  下载 ARM64 macOS IPSW（如 27.2.1、latest；支持续传）")
 		fmt.Println("  installer cached           查看已下载的安装包及占用空间")
 		fmt.Println("  installer delete <文件名>  删除已下载的安装包（正在使用或下载中的会被拒绝）")
 		fmt.Println("  plugin list|install|link|enable|disable|remove|info|doctor|run")
@@ -150,9 +153,12 @@ func printUsage(loc i18n.Locale) {
 	fmt.Println("  vm start <name>            Start a VM in the Reims-Go window process (launched in the tray if needed),")
 	fmt.Println("                             with clipboard and shared folders; with --data-root it starts in this process")
 	fmt.Println("  vm stop|eject <name>       Stop / eject installer")
+	fmt.Println("  vm finish-eacs <name>      Finalize LocalPolicy after an ARM64 VM's first-boot EACS reset")
 	fmt.Println("  vm type <name> [text]      Type text into a running VM as US-keyboard keys (stdin if no text)")
 	fmt.Println("  installer list             List offline macOS installers Apple offers (needs network)")
 	fmt.Println("  installer download <ver>   Download an offline installer (26.7.1, tahoe, latest; Ctrl+C pauses, rerun resumes)")
+	fmt.Println("  installer ipsw-list        List Apple Silicon macOS IPSW releases (macOS 14–27+)")
+	fmt.Println("  installer ipsw-download <ver> Download an ARM64 macOS IPSW (27.2.1, latest; resumable)")
 	fmt.Println("  installer cached           List downloaded installers and the space they take")
 	fmt.Println("  installer delete <name>    Delete a downloaded installer (refused if in use or downloading)")
 	fmt.Println("  plugin list|install|link|enable|disable|remove|info|doctor|run")
@@ -400,7 +406,9 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		fs := flag.NewFlagSet("vm create", flag.ContinueOnError)
 		driverID := fs.String("driver", driver.BuiltinReimsMacOSDriverID, "Guest VM driver ID (default: builtin.driver.reims-macos)")
 		dir := fs.String("dir", "", "Custom VM directory")
-		macos := fs.String("macos", "tahoe", "macOS version (e.g. tahoe)")
+		arch := fs.String("arch", "x86_64", "Guest architecture: x86_64 (WHPX) | arm64 (TCG, macOS 14-27+)")
+		ipsw := fs.String("ipsw", "", "ARM64 macOS IPSW release or local .ipsw path (e.g. latest, 27.2.1, C:\\path\\to\\Restore.ipsw)")
+		macos := fs.String("macos", "tahoe", "macOS version for x86_64 (e.g. tahoe)")
 		cpus := fs.Int("cpus", 8, "vCPU count")
 		mem := fs.String("memory", "16G", "RAM size (e.g. 8G, 16G)")
 		diskSize := fs.String("disk-size", "128G", "New disk size (e.g. 128G)")
@@ -452,6 +460,8 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		opts := reims.CreateOpts{
 			Name:      name,
 			Dir:       *dir,
+			Arch:      strings.TrimSpace(*arch),
+			IPSW:      strings.TrimSpace(*ipsw),
 			MacOS:     *macos,
 			CPUs:      *cpus,
 			Memory:    *mem,
@@ -462,11 +472,42 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 			GuestLang: strings.TrimSpace(*guestLang),
 			Start:     false,
 		}
+		arm64 := opts.IsArm64()
+		if arm64 {
+			opts.Arch = "arm64"
+			opts.MacOS = ""
+			opts.GuestLang = ""
+			if opts.IPSW == "" {
+				opts.IPSW = "latest"
+			}
+			if !strings.ContainsAny(opts.IPSW, `/\`) && !strings.HasSuffix(strings.ToLower(opts.IPSW), ".ipsw") {
+				opts.SourceMode = "ipsw"
+			} else {
+				opts.SourceMode = "installer"
+			}
+			if !active.HasArm64() {
+				return fmt.Errorf("%s", i18n.T(loc, "err.runtime_no_arm64"))
+			}
+		}
 		existingVMs, _ := client.List(ctx)
 		if removed, rerr := reims.CleanAbortedCreateDir(cfg.XDGDataDir(), opts, existingVMs); rerr == nil && removed != "" {
 			fmt.Fprintf(os.Stderr, "Removed unfinished directory from earlier interrupted create: %s\n", removed)
 		}
-		if installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
+		if arm64 {
+			if _, aerr := installer.EnsureAmbrosia(ctx, cfg.XDGDataDir(), nil, stepPrinter()); aerr != nil {
+				fmt.Fprintf(os.Stderr, "Ambrosia pre-fetch skipped (reims-ctl will retry): %v\n", aerr)
+			}
+			if opts.SourceMode == "ipsw" {
+				ic := installer.NewClient(cfg, *active)
+				bar := newProgressLine()
+				res, derr := ic.DownloadIPSW(ctx, opts.IPSW, bar.update)
+				bar.finish()
+				if derr != nil {
+					return derr
+				}
+				opts.IPSW = res.Image
+			}
+		} else if installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
 			if err := installer.EnsureCachedAsset(ctx, cfg.XDGCacheDir(), installer.OcBinaryDataAsset, nil, nil); err != nil {
 				fmt.Fprintf(os.Stderr, "OpenCore resource pre-fetch skipped (reims-ctl will retry): %v\n", err)
 			}
@@ -479,7 +520,7 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 				fmt.Fprintf(os.Stderr, "Warning: could not apply post-create defaults: %v\n", serr)
 			}
 		}
-		if opts.GuestLang != "" {
+		if !arm64 && opts.GuestLang != "" {
 			vmDir := opts.Dir
 			if d, serr := client.Show(ctx, name); serr == nil && d.Directory != "" {
 				vmDir = d.Directory
@@ -495,10 +536,17 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 				return err
 			}
 		}
-		fmt.Println("\n" + i18n.T(loc, "vm.install_guide.title"))
-		fmt.Println(i18n.T(loc, "vm.install_guide.step1"))
-		fmt.Println(i18n.T(loc, "vm.install_guide.step2"))
-		fmt.Println(i18n.T(loc, "vm.install_guide.step3", name))
+		if arm64 {
+			fmt.Println("\n" + i18n.T(loc, "vm.arm64_guide.title"))
+			fmt.Println(i18n.T(loc, "vm.arm64_guide.step1"))
+			fmt.Println(i18n.T(loc, "vm.arm64_guide.step2"))
+			fmt.Println(i18n.T(loc, "vm.arm64_guide.step3", name))
+		} else {
+			fmt.Println("\n" + i18n.T(loc, "vm.install_guide.title"))
+			fmt.Println(i18n.T(loc, "vm.install_guide.step1"))
+			fmt.Println(i18n.T(loc, "vm.install_guide.step2"))
+			fmt.Println(i18n.T(loc, "vm.install_guide.step3", name))
+		}
 		return nil
 	case "set":
 		fs := flag.NewFlagSet("vm set", flag.ContinueOnError)
@@ -553,6 +601,24 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 			return fmt.Errorf("usage: reims-go vm eject <name>")
 		}
 		return client.Eject(ctx, args[1], os.Stdout, os.Stderr)
+	case "finish-eacs":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: reims-go vm finish-eacs <name>")
+		}
+		if err := prep.CheckRuntimeForVM(true); err != nil {
+			return err
+		}
+		d, err := client.Show(ctx, args[1])
+		if err != nil {
+			return err
+		}
+		if !d.IsArm64() {
+			return fmt.Errorf("%s is not an ARM64 VM", args[1])
+		}
+		if d.State == "running" {
+			return fmt.Errorf("stop %s before running finish-eacs", args[1])
+		}
+		return client.FinishEACS(ctx, active.ReimsRestorePath(), d.Directory, os.Stdout, os.Stderr)
 	case "type":
 		// Paste as keystrokes: the text argument, else stdin.
 		if len(args) < 2 {
@@ -633,6 +699,9 @@ func resolveCLIDiskPath(d reims.VMDetail) string {
 		}
 	}
 	if d.Directory != "" {
+		if d.IsArm64() {
+			return filepath.Join(d.Directory, "disk.img")
+		}
 		return filepath.Join(d.Directory, "disk.qcow2")
 	}
 	return ""

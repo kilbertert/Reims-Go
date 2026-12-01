@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Pack a portable reims-vgpu runtime for Windows x64, its matching source
     package, and SHA256SUMS.txt, ready to publish as a GitHub Release.
@@ -109,10 +109,12 @@ function New-TarZst([string]$parent, [string]$name, [string]$archive) {
 }
 
 # ── 1. Inputs and provenance ─────────────────────────────────
-$ctlExe  = Join-Path $CargoBin 'reims-ctl.exe'
-$utilExe = Join-Path $CargoBin 'reims-util.exe'
-$qemuExe = Join-Path $QemuDir 'bin\qemu-system-x86_64.exe'
-foreach ($p in @($ctlExe, $utilExe, $qemuExe)) {
+$ctlExe     = Join-Path $CargoBin 'reims-ctl.exe'
+$utilExe    = Join-Path $CargoBin 'reims-util.exe'
+$restoreExe = Join-Path $CargoBin 'reims-restore.exe'
+$qemuExe    = Join-Path $QemuDir 'bin\qemu-system-x86_64.exe'
+$qemuArmExe = Join-Path $QemuDir 'bin\qemu-system-aarch64.exe'
+foreach ($p in @($ctlExe, $utilExe, $restoreExe, $qemuExe, $qemuArmExe)) {
     if (-not (Test-Path -LiteralPath $p)) { throw "Required runtime binary not found: $p" }
 }
 
@@ -132,8 +134,9 @@ $lock = Get-Content -Raw -LiteralPath (Join-Path $ReimsRepo 'Cargo.lock')
 if ($lock -notmatch 'metal2vulkan\?rev=([0-9a-f]{40})') { throw 'metal2vulkan rev not found in Cargo.lock' }
 $m2vCommit = $Matches[1]
 
-$qemuVersionLine = (& $qemuExe --version | Select-Object -First 1).Trim()
-$utilVersionLine = (& $utilExe --version | Select-Object -First 1).Trim()
+$qemuVersionLine    = (& $qemuExe --version | Select-Object -First 1).Trim()
+$utilVersionLine    = (& $utilExe --version | Select-Object -First 1).Trim()
+$restoreVersionLine = (& $restoreExe --version | Select-Object -First 1).Trim()
 
 # ── 2. Patches must equal the build tree's diffs ─────────────
 $series = @(foreach ($line in Get-Content -LiteralPath (Join-Path $patchesDir 'series.txt')) {
@@ -273,11 +276,12 @@ $resolvedQemu = (Get-Item -LiteralPath $QemuDir).Target
 if (-not $resolvedQemu) { $resolvedQemu = $QemuDir }
 $keyFiles = @(& (Join-Path $PSScriptRoot 'stage-runtime-binaries.ps1') -CargoBin $CargoBin -QemuDir $resolvedQemu `
     -BundleDir $bundleDir -SymbolsDir (Join-Path $stageRoot $symbolsName) -Objcopy (Join-Path $Msys2 'clang64/bin/llvm-objcopy.exe') | ForEach-Object { $_ })
-$expectedKeyFiles = @('bin/reims-ctl.exe', 'bin/reims-util.exe', 'qemu/bin/qemu-system-x86_64.exe',
+$expectedKeyFiles = @('bin/reims-ctl.exe', 'bin/reims-util.exe', 'bin/reims-restore.exe',
+                     'qemu/bin/qemu-system-x86_64.exe', 'qemu/bin/qemu-system-aarch64.exe',
                      'qemu/bin/qemu-img.exe', 'qemu/bin/reims-vgpu-compile.exe')
-if ($keyFiles.Count -ne 5 -or (Compare-Object $expectedKeyFiles $keyFiles)) {
+if ($keyFiles.Count -ne 7 -or (Compare-Object $expectedKeyFiles $keyFiles)) {
     $keyFiles | ForEach-Object { Write-Host "Unexpected stager output [$($_.GetType().FullName)]: $_" }
-    throw 'Binary stager did not return exactly the five expected executable paths'
+    throw 'Binary stager did not return exactly the seven expected executable paths'
 }
 
 Copy-Item -LiteralPath (Join-Path $repoRoot 'NOTICE.md') -Destination "$bundleDir\NOTICE.md"
@@ -407,6 +411,8 @@ $manifest = [ordered]@{
     symbols_package    = "$symbolsName.tar.zst"
     qemu_version       = $qemuVersionLine
     util_version       = $utilVersionLine
+    restore_version    = $restoreVersionLine
+    capabilities       = @('nested-virt-nonfatal', 'arm64-tcg')
     built_at           = (Get-Date).ToString('o')
     file_count         = (Get-ChildItem -LiteralPath $bundleDir -Recurse -File).Count + 1
     dll_count          = $dlls.Count

@@ -84,6 +84,9 @@ func (a *App) EnterRecovery(name string) error {
 	if err != nil {
 		return err
 	}
+	if d.IsArm64() {
+		return errors.New("ARM64 VMs boot via Ambrosia and do not use OpenCore recovery mode")
+	}
 	w := vmstart.LineWriter(func(line string) { a.emitLog(name, line) })
 	ctx := context.Background()
 
@@ -129,6 +132,9 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 	d, err := a.GetVMDetail(name)
 	if err != nil {
 		return "", err
+	}
+	if d.IsArm64() {
+		return "", errors.New("ARM64 VMs restore from IPSW at creation and do not attach x86 installer images")
 	}
 	path := strings.TrimSpace(installerPath)
 	if path == "" {
@@ -240,6 +246,9 @@ func (a *App) FinishInstall(name string) error {
 	if err != nil {
 		return err
 	}
+	if d.IsArm64() {
+		return errors.New("ARM64 VMs boot via Ambrosia and do not use OpenCore recovery mode")
+	}
 	w := vmstart.LineWriter(func(line string) { a.emitLog(name, line) })
 	ctx := context.Background()
 
@@ -332,6 +341,12 @@ func (a *App) UpgradeDiskToNVMe(name string) error {
 	d, err := a.GetVMDetail(name)
 	if err != nil {
 		return err
+	}
+	if d.IsArm64() {
+		return errors.New("ARM64 VMs boot via Ambrosia and do not use OpenCore recovery mode")
+	}
+	if d.IsArm64() {
+		return errors.New("ARM64 VMs use vmapple-virtio-blk natively and do not use SATA/NVMe controllers")
 	}
 	if d.HasInstaller {
 		return errors.New("exit recovery mode (eject installer) before switching disk controller")

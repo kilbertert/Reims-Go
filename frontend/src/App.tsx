@@ -48,6 +48,7 @@ const failKey: Record<VMAction, I18nKey> = {
   restart: 'failRestart',
   eject: 'failEject',
   finishInstall: 'failFinishInstall',
+  finishEACS: 'failFinishEACS',
   enterRecovery: 'failEnterRecovery',
   attachInstaller: 'failAttachInstaller',
   attachGuestTools: 'failGuestTools',
@@ -310,7 +311,7 @@ export const App: React.FC = () => {
       fail(tr('updateFailed'), task.error ?? '')
     }
     // Toast once per finished download; only live events reach here, not the seed list.
-    const notify = task.kind === 'installer-download' || task.kind === 'recovery-download' || task.kind === 'runtime-install'
+    const notify = task.kind === 'installer-download' || task.kind === 'ipsw-download' || task.kind === 'recovery-download' || task.kind === 'runtime-install'
     if (task.status !== 'running' && notify && !notifiedTasks.current.has(task.id)) {
       notifiedTasks.current.set(task.id, task.updated_at)
       const isRuntime = task.kind === 'runtime-install'
@@ -572,6 +573,7 @@ export const App: React.FC = () => {
       case 'restart': return runVMAction(name, action, () => api.RestartVM(name))
       case 'eject': return runVMAction(name, action, () => api.EjectInstaller(name), tr('toastEjected'))
       case 'finishInstall': return runVMAction(name, action, () => api.FinishInstall(name), tr(isRunning ? 'toastExitRecoveryNextStart' : 'toastInstallFinished'))
+      case 'finishEACS': return runVMAction(name, action, () => api.FinishEACS(name), tr('toastEACSFinished'))
       case 'enterRecovery': return runVMAction(name, action, () => api.EnterRecovery(name), tr(isRunning ? 'toastEnterRecoveryNextStart' : 'toastEnterRecovery'))
       case 'attachInstaller': return attachInstaller(name, isRunning)
       case 'attachGuestTools': return runVMAction(name, action, () => api.AttachGuestTools(name), tr(isRunning ? 'toastGuestToolsAttachedNextStart' : 'toastGuestToolsAttached'))
@@ -660,9 +662,11 @@ export const App: React.FC = () => {
       return
     }
     const existing = new Set((state.vms ?? []).map((v) => v.name.toLowerCase()))
-    let defaultName = 'macos-tahoe'
+    const isIpsw = item.kind === 'ipsw'
+    const baseName = isIpsw ? 'macos-27' : 'macos-tahoe'
+    let defaultName = baseName
     for (let i = 2; existing.has(defaultName.toLowerCase()); i++) {
-      defaultName = `macos-tahoe-${i}`
+      defaultName = `${baseName}-${i}`
     }
     const isOffline = item.kind === 'offline' && !!item.version
     setWizardDraft({
@@ -670,15 +674,17 @@ export const App: React.FC = () => {
       opts: {
         name: defaultName,
         dir: '',
-        source_mode: isOffline ? 'offline' : 'installer',
+        arch: isIpsw ? 'arm64' : 'x86_64',
+        source_mode: isIpsw ? 'installer' : isOffline ? 'offline' : 'installer',
         macos: isOffline ? item.version : '',
+        ipsw: isIpsw ? item.path : '',
         offline: isOffline,
-        installer: isOffline ? '' : item.path,
+        installer: isIpsw || isOffline ? '' : item.path,
         cpus: state.host.logical_cpus >= 12 ? 8 : 4,
         memory: `${recommendedMemoryGB(state.host)}G`,
         disk_size: '128G',
         disk_mode: 'copy',
-        disk_controller: 'nvme',
+        disk_controller: isIpsw ? undefined : 'nvme',
         graphics: 'reims-vgpu',
         gpu: state.host.recommended_gpu?.vulkan_icd ?? 'auto',
         resolution: recommendedResolution(state.host),
@@ -686,10 +692,10 @@ export const App: React.FC = () => {
         borderless: false,
         capture: false,
         audio: true,
-        network: !isOffline,
+        network: isIpsw || !isOffline,
         ssh_port: 0,
         logs: true,
-        guest_lang: defaultGuestLang(locale),
+        guest_lang: isIpsw ? '' : defaultGuestLang(locale),
         start: true,
       },
     })
@@ -895,7 +901,7 @@ export const App: React.FC = () => {
             onActivate={primaryAction}
             onNew={openWizard}
             onVMContextAction={onSidebarContextAction}
-            downloading={Object.values(taskMap).some((x) => x.kind === 'installer-download' && x.status === 'running')}
+            downloading={Object.values(taskMap).some((x) => (x.kind === 'installer-download' || x.kind === 'ipsw-download') && x.status === 'running')}
             safeMode={state?.safe_mode}
             updateDot={!!appUpdate?.has_update}
             updateCard={showUpdateCard ? (
@@ -1067,6 +1073,7 @@ export const App: React.FC = () => {
           <CreateWizard
             locale={locale}
             host={state.host}
+            activeRuntimeSupportsArm64={!!state.active_runtime?.supports_arm64}
             draft={wizardDraft}
             onClose={() => { setShowWizard(false); setWizardDraft(null) }}
             onSubmit={submitCreate}

@@ -192,3 +192,55 @@ func TestMigrateRetiredCarriesWorkaroundChoices(t *testing.T) {
 		t.Fatalf("second migration: %v", err)
 	}
 }
+
+func TestCoreArm64AndEACSStartIntent(t *testing.T) {
+	reg := plugin.NewRegistry(nil)
+	if err := RegisterAll(reg, coreTestCallbacks(t, nil), nil); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(context.Background())
+
+	dispatch := func(needsEACS bool) plugin.StartIntent {
+		intents, err := reg.Hooks().DispatchBeforeStart(context.Background(), plugin.BeforeStartPayload{
+			VMName:    "mac27",
+			VMDir:     t.TempDir(),
+			DriverID:  IDDriverReimsMacOS,
+			HostFacts: map[string]any{"host.needs_cold_reboot": true, "host.whpx_irqchip": true, "host.whpx_nested_virt": false},
+			IsArm64:   true,
+			NeedsEACS: needsEACS,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, in := range intents {
+			if in.PluginID == IDCore {
+				return in
+			}
+		}
+		t.Fatalf("no core start intent in %+v", intents)
+		return plugin.StartIntent{}
+	}
+
+	in := dispatch(true)
+	if !slices.Equal(argKeys(in), []string{keyEACSFirstBoot}) {
+		t.Fatalf("ARM64+EACS: want only %s arg, got %v", keyEACSFirstBoot, argKeys(in))
+	}
+	for _, k := range []string{keyOfflineHelper, keyKernelIrqchip, keyWin10ColdReboot} {
+		if !slices.Contains(in.ClearKeys, k) {
+			t.Errorf("ARM64+EACS: want %s cleared, got %v", k, in.ClearKeys)
+		}
+	}
+	if len(in.PostStart) != 1 || in.PostStart[0].Kind != "qmp.watch_eacs_reset" {
+		t.Fatalf("ARM64+EACS: want qmp.watch_eacs_reset watcher, got %+v", in.PostStart)
+	}
+
+	in = dispatch(false)
+	if len(in.Args) != 0 || len(in.PostStart) != 0 {
+		t.Fatalf("ARM64 steady-state: want no args or post-start, got args %v post %+v", argKeys(in), in.PostStart)
+	}
+	for _, k := range []string{keyOfflineHelper, keyKernelIrqchip, keyWin10ColdReboot, keyEACSFirstBoot} {
+		if !slices.Contains(in.ClearKeys, k) {
+			t.Errorf("ARM64 steady-state: want %s cleared, got %v", k, in.ClearKeys)
+		}
+	}
+}

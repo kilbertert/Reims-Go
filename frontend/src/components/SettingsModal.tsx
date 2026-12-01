@@ -137,6 +137,7 @@ interface Props {
 
 export const SettingsModal: React.FC<Props> = ({ locale, detail, stats, host, optimizations, running, onCopy, onDiskChanged, onOpenAffinity, affinityVersion = 0, onHostChanged, onClose, onSaved }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
+  const isArm64 = detail.arch === 'arm64'
   const irqOpt = findOptimization(optimizations, 'kernel_irqchip')
   const base = useMemo(() => baseline(detail, host), [detail, host])
 
@@ -355,31 +356,36 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, stats, host, op
 
   const general = (
     <>
-      <SetGroup title={tr('groupMacOS')}>
-        <SetRow
-          {...rowProps('guest_lang')}
-          title={tr('guestLangShort')}
-          desc={tr('guestLangSettingsHint')}
-          control={
-            <PopupSelect
-              label={tr('guestLangShort')}
-              value={form.guest_lang || 'en-US:0'}
-              onChange={(guest_lang) => set({ guest_lang })}
-              options={[
-                ...GUEST_LANG_PRESETS.map((p) => splitLangLabel(p.value, locale === 'zh-CN' ? p.zh : p.en)),
-                ...(form.guest_lang && !GUEST_LANG_PRESETS.some((p) => p.value === form.guest_lang)
-                  ? [{ value: form.guest_lang, label: form.guest_lang }]
-                  : []),
-              ]}
-            />
-          }
-        />
-      </SetGroup>
+      {!isArm64 && (
+        <SetGroup title={tr('groupMacOS')}>
+          <SetRow
+            {...rowProps('guest_lang')}
+            title={tr('guestLangShort')}
+            desc={tr('guestLangSettingsHint')}
+            control={
+              <PopupSelect
+                label={tr('guestLangShort')}
+                value={form.guest_lang || 'en-US:0'}
+                onChange={(guest_lang) => set({ guest_lang })}
+                options={[
+                  ...GUEST_LANG_PRESETS.map((p) => splitLangLabel(p.value, locale === 'zh-CN' ? p.zh : p.en)),
+                  ...(form.guest_lang && !GUEST_LANG_PRESETS.some((p) => p.value === form.guest_lang)
+                    ? [{ value: form.guest_lang, label: form.guest_lang }]
+                    : []),
+                ]}
+              />
+            }
+          />
+        </SetGroup>
+      )}
       <SetGroup note={tr('platformReadonly')}>
         <SetValue title={tr('vmName')} value={detail.name} />
         <SetValue title={tr('fieldKind')} value={detail.kind || '—'} />
+        <SetValue title={tr('fieldArch')} value={isArm64 ? tr('specArchArm64') : 'x86-64 · WHPX'} />
         <SetValue title={tr('fieldCPUModel')} value={detail.cpu_model || '—'} mono />
-        <SetValue title={tr('opencore')} value={detail.has_opencore ? tr('configured') : '—'} />
+        {isArm64
+          ? <SetValue title={tr('arm64FirmwareLabel')} value={tr('arm64FirmwareValue')} />
+          : <SetValue title={tr('opencore')} value={detail.has_opencore ? tr('configured') : '—'} />}
         <SetValue title={tr('fieldDir')} value={detail.directory} mono />
       </SetGroup>
       {renderVMPluginGroup('collaboration')}
@@ -447,27 +453,29 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, stats, host, op
         />
       </SetGroup>
       <SetGroup title={tr('groupPerformance')}>
-        <SetRow
-          {...rowProps('extra_args')}
-          dirty={parseKernelIrqchip(form.extra_args) !== parseKernelIrqchip(base.extra_args)}
-          onReset={() => set({ extra_args: applyKernelIrqchip(form.extra_args, parseKernelIrqchip(base.extra_args)) })}
-          error={undefined}
-          field={undefined}
-          title={tr('kernelIrqchipLabel')}
-          desc={<span className={irqOpt?.detail?.startsWith('0x') ? 'warn-text' : undefined}>{kernelIrqchipHint(locale, irqOpt)}</span>}
-          control={
-            <Segmented
-              label={tr('kernelIrqchipLabel')}
-              value={irqMode}
-              onChange={(mode) => set({ extra_args: applyKernelIrqchip(form.extra_args, mode) })}
-              options={[
-                { value: 'auto', label: tr('kernelIrqchipAuto') },
-                { value: 'on', label: tr('kernelIrqchipOn'), disabled: !irqOpt?.supported },
-                { value: 'off', label: tr('kernelIrqchipOff') },
-              ]}
-            />
-          }
-        />
+        {!isArm64 && (
+          <SetRow
+            {...rowProps('extra_args')}
+            dirty={parseKernelIrqchip(form.extra_args) !== parseKernelIrqchip(base.extra_args)}
+            onReset={() => set({ extra_args: applyKernelIrqchip(form.extra_args, parseKernelIrqchip(base.extra_args)) })}
+            error={undefined}
+            field={undefined}
+            title={tr('kernelIrqchipLabel')}
+            desc={<span className={irqOpt?.detail?.startsWith('0x') ? 'warn-text' : undefined}>{kernelIrqchipHint(locale, irqOpt)}</span>}
+            control={
+              <Segmented
+                label={tr('kernelIrqchipLabel')}
+                value={irqMode}
+                onChange={(mode) => set({ extra_args: applyKernelIrqchip(form.extra_args, mode) })}
+                options={[
+                  { value: 'auto', label: tr('kernelIrqchipAuto') },
+                  { value: 'on', label: tr('kernelIrqchipOn'), disabled: !irqOpt?.supported },
+                  { value: 'off', label: tr('kernelIrqchipOff') },
+                ]}
+              />
+            }
+          />
+        )}
         <SetRow
           title={tr('optSchedTitle')}
           desc={
@@ -520,8 +528,8 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, stats, host, op
           {...rowProps('graphics')}
           title={tr('graphicsBackend')}
           desc={vgpu ? tr('graphicsReimsDesc') : tr('graphicsSvgaDesc')}
-          disabled={running}
-          reason={tr('graphicsRunningReason')}
+          disabled={running || isArm64}
+          reason={isArm64 ? tr('arm64VgpuOnlyReason') : tr('graphicsRunningReason')}
           control={
             <Segmented
               label={tr('graphicsBackend')}
@@ -529,7 +537,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, stats, host, op
               onChange={(graphics) => set({ graphics })}
               options={[
                 { value: 'reims-vgpu', label: tr('graphicsReimsShort') },
-                { value: 'vmware-svga', label: tr('graphicsSvgaShort') },
+                { value: 'vmware-svga', label: tr('graphicsSvgaShort'), disabled: isArm64 },
               ]}
             />
           }
@@ -543,7 +551,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, stats, host, op
             ) : selectedGPUHint ? (
               <span className="warn-text">
                 {selectedGPUHint}
-                {!running && vgpu && (
+                {!running && !isArm64 && vgpu && (
                   <>
                     {' '}
                     <button
@@ -681,10 +689,14 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, stats, host, op
             value={tr('diskUsageSummary', {
               actual: formatBytes(stats.disk_actual_bytes),
               virtual: formatBytes(stats.disk_virtual_bytes),
-              format: (stats.disk_format || 'qcow2').toUpperCase(),
+              format: (stats.disk_format || (isArm64 ? 'raw' : 'qcow2')).toUpperCase(),
             })}
           />
         )}
+        {isArm64 ? (
+          <div className="notice">{tr('arm64DiskFixedNote')}</div>
+        ) : (
+        <>
         <SetRow
           {...rowProps('disk_controller')}
           title={tr('diskController')}
@@ -788,6 +800,8 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, stats, host, op
             </Button>
           }
         />
+        </>
+        )}
       </SetGroup>
       <SetGroup title={tr('driveShareTitle')} note={tr('driveShareReadOnly')}>
         <SetRow

@@ -51,6 +51,25 @@ func New(cfg config.Config, log func(string)) (*Prep, error) {
 	return &Prep{Client: reims.NewClient(&cfg, *active), Runtime: *active, cfg: cfg, log: log}, nil
 }
 
+// CheckRuntimeForVM verifies that the active runtime has the binaries needed
+// for this VM architecture (specifically qemu-system-aarch64 + reims-restore
+// for ARM64 TCG VMs).
+func (p *Prep) CheckRuntimeForVM(isArm64 bool) error {
+	if isArm64 && !p.Runtime.HasArm64() {
+		return fmt.Errorf("%s", i18n.T(p.cfg.Locale, "err.runtime_no_arm64"))
+	}
+	return nil
+}
+
+// CheckWHPXForVM skips the WHPX check for ARM64 TCG VMs (which run on QEMU
+// MTTCG without WHPX) and enforces CheckWHPX for x86-64 WHPX VMs.
+func (p *Prep) CheckWHPXForVM(rep host.Report, isArm64 bool) error {
+	if isArm64 {
+		return nil
+	}
+	return p.CheckWHPX(rep)
+}
+
 // CheckWHPX refuses to start a VM when Windows Hypervisor Platform is not
 // ready. Without it QEMU aborts with "WHPX: No accelerator found, hr=00000000"
 // followed by "failed to initialize whpx: No space left on device" (-ENOSPC),
@@ -147,6 +166,9 @@ func waitForCommitMemory(
 // language preset and the WHPX nested-virtualization fallback. cur is updated
 // to match what was written through `reims-ctl set`.
 func (p *Prep) Prepare(ctx context.Context, name string, rep host.Report, cur *reims.VMDetail) {
+	if cur != nil && cur.IsArm64() {
+		return
+	}
 	p.syncOfflineHelper(ctx, name, cur)
 	p.syncRecoveryBootPicker(ctx, name, cur)
 	p.ReplayGuestLang(ctx, cur.Directory)

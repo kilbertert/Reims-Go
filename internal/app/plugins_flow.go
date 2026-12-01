@@ -140,6 +140,9 @@ func (a *App) initPlugins() {
 		StartColdReboot: func(vmName, qmpAddr string) {
 			a.watchWin10ColdReboot(vmName, qmpAddr)
 		},
+		StartEACSReset: func(vmName, qmpAddr string) {
+			a.watchEACSFirstBoot(vmName, qmpAddr)
+		},
 		CancelColdReboot: func(vmName string) {
 			a.cancelRebootWatcher(vmName)
 		},

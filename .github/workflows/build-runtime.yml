@@ -112,6 +112,7 @@ jobs:
             mingw-w64-clang-x86_64-glib2 mingw-w64-clang-x86_64-pixman
             mingw-w64-clang-x86_64-gtk3 mingw-w64-clang-x86_64-libslirp
             mingw-w64-clang-x86_64-libusb mingw-w64-clang-x86_64-libva
+            mingw-w64-clang-x86_64-gnutls mingw-w64-clang-x86_64-dtc
             mingw-w64-clang-x86_64-mesa mingw-w64-clang-x86_64-vulkan-loader
             mingw-w64-clang-x86_64-python mingw-w64-clang-x86_64-python-pip
 

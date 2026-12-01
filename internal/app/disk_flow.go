@@ -28,6 +28,9 @@ func (a *App) ResizeVMDisk(name, newSize string) (reims.DiskResizeResult, error)
 	if err != nil {
 		return reims.DiskResizeResult{}, err
 	}
+	if d.IsArm64() {
+		return reims.DiskResizeResult{}, fmt.Errorf("ARM64 IPSW disks place Recovery at the end of disk.img; disk capacity is fixed at creation")
+	}
 	if a.isVMRunning(ctx, c, name, d) {
 		return reims.DiskResizeResult{}, fmt.Errorf("stop %s before resizing its disk", name)
 	}

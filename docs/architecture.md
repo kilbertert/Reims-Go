@@ -33,8 +33,8 @@ flowchart TB
     end
 
     subgraph External["独立子进程运行时 (<DataRoot>/runtimes/)"]
-        ReimsCtl["reims-ctl.exe + reims-util.exe"]
-        QEMU["qemu-system-x86_64.exe + qemu-img.exe"]
+        ReimsCtl["reims-ctl.exe + reims-util.exe + reims-restore.exe"]
+        QEMU["qemu-system-x86_64.exe + qemu-system-aarch64.exe + qemu-img.exe"]
     end
 
     GUI --> Orchestration
@@ -53,16 +53,16 @@ flowchart TB
 | 路径 | 职责 |
 | :--- | :--- |
 | `main.go`、`console_*.go` | 统一入口：无参数启动 Wails GUI，带子命令进入 `internal/cli`；处理 GUI 子系统下的父控制台句柄接管 |
-| `internal/app` | Wails 绑定与桌面编排（启停、安装、快照、CoW 派生、磁盘扩容/回收、SSH、脱敏排障包、任务状态、运行监视） |
-| `internal/vmstart` | GUI 与 CLI 共用的启动前准备：提交内存预检、离线辅助盘、恢复模式引导、客体语言重放、WHPX 兼容处理、启动后 CPU 绑核 |
+| `internal/app` | Wails 绑定与桌面编排（启停、安装、ARM64 EACS 自动完成、快照、CoW 派生、磁盘扩容/回收、SSH、脱敏排障包、任务状态、运行监视） |
+| `internal/vmstart` | GUI 与 CLI 共用的启动前准备：提交内存预检、离线辅助盘、恢复模式引导、客体语言重放、WHPX 兼容处理（ARM64 TCG 跳过 WHPX 与 OpenCore 步骤）、启动后 CPU 绑核 |
 | `internal/cli` | 命令行子命令实现、单实例参数解析与向界面进程交接 `vm start` |
 | `internal/host` | 宿主机体检与硬件调优：WHPX 检测与 UAC 启用、提交内存预检、Vulkan ICD 扫描、三层大小核拓扑与实时绑核、显示器 HiDPI 推荐、音频与磁盘总线探测、窗口置前、IME 文本钩子 |
-| `internal/runtime` | 便携运行时拉取（GitHub 主源 + GitCode 国内镜像回退）、原子解压、多版本切换与子进程环境变量构造 |
+| `internal/runtime` | 便携运行时拉取（GitHub 主源 + GitCode 国内镜像回退）、原子解压、多版本切换、ARM64 能力探测与子进程环境变量构造 |
 | `internal/fetch` | 发布附件下载：HTTP `Range` 续传与按发布页 `SHA256SUMS.txt` 强制校验，运行时安装与应用内更新共用 |
 | `internal/selfupdate` | 应用内更新：把已校验的新版 `reims-go.exe` 换入运行中程序的位置、重新拉起与残留清理 |
-| `internal/installer` | 包装 `reims-util --json` 实现 macOS 离线安装包查询、宿主机直连下载、断点续传、互斥锁保护与缓存清理 |
-| `internal/driver/reims` | `reims-ctl` 与 `qemu-img` 受控子进程包装、输出解析、快照/派生/导入操作、日志与配置脱敏 |
-| `internal/qmp` | QMP 客户端：键盘键入、截屏与 Win10 冷重启监视 |
+| `internal/installer` | 包装 `reims-util --json` 管理 x86-64 离线安装包，并内置 Apple `VirtualMac2,1` IPSW 目录查询/断点续传与 Ambrosia 固件预拉取 |
+| `internal/driver/reims` | `reims-ctl`、`reims-restore` 与 `qemu-img` 受控子进程包装（覆盖 `q35-x86_64` 与 `vmapple-arm64`）、输出解析、快照/派生/导入操作、日志与配置脱敏 |
+| `internal/qmp` | QMP 客户端：键盘键入、截屏、Win10 冷重启监视与 ARM64 首次启动 EACS 重置监视 |
 | `internal/guesttools` | 本地回环鉴权 HTTP/WebDAV 服务：图文双向剪贴板、共享目录、Windows 盘符只读共享、防休眠开关与 `REIMSTOOLS` 辅助盘生成 |
 | `internal/opencore` | 改写 OpenCore 镜像中的 `prev-lang:kbd`，实现系统外预设 macOS 语言 |
 | `internal/netproxy` | 统一 HTTP Transport：优先环境变量代理，回退读取 Windows 系统代理配置 |
@@ -84,7 +84,7 @@ flowchart TB
 
 ### 4.2 两条隔离的 QMP 通道
 - **短连接控制通道**：上游 `reims-ctl` 为每台 VM 创建 Winsock `AF_UNIX` 套接字 `qmp.sock`。由于 QEMU 单个 `-qmp` 同一时间只服务一个客户端，键入（`qmp.TypeIntoVM`）与截屏（`qmp.Screendump`）按 VM 串行复用短连接，键入期间暂停截屏。
-- **Win10 冷重启监视通道**：Windows 10 19045 缺少 `WHvResetPartition`，客体热重启会导致 WHPX 退出异常。在 Win10 宿主上，启动时附加 `-no-reboot` 并另开一条独立的 `AF_UNIX` QMP 通道监听重启退出事件，干净退出后自动重新拉起。使用 `AF_UNIX` 而非 TCP，避免客体经 SLIRP 的 `10.0.2.2` 访问宿主机监控接口。
+- **Win10 冷重启与 ARM64 EACS 监视通道**：Windows 10 19045 缺少 `WHvResetPartition`，客体热重启会导致 WHPX 退出异常；在 Win10 宿主上，x86-64 VM 启动时附加 `-no-reboot` 并另开一条独立的 `AF_UNIX` QMP 通道监听重启退出事件，干净退出后自动重新拉起。对于 `vmapple-arm64` 虚拟机，首次启动（存在 `eacs-update.bin` 时）同样复用该机制附加 `-no-reboot` 并监听客体首次重置，待进程退出后自动执行 `reims-restore finish-eacs` 并拉起进入 macOS 设置助理。使用 `AF_UNIX` 而非 TCP，避免客体经 SLIRP 的 `10.0.2.2` 访问宿主机监控接口。
 
 ### 4.3 Guest Tools 与宿客安全边界
 - Guest Tools 服务仅监听 `127.0.0.1`，每台虚拟机分配独立的 256-bit 随机 Token（Bearer / Basic 鉴权）。

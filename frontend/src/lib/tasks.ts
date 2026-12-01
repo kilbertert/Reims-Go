@@ -32,6 +32,7 @@ export function currentTask(all: Record<string, Task>): { task: Task | null; run
 export function taskTitle(locale: Locale, task: Task): string {
   switch (task.kind) {
     case 'installer-download': return t(locale, 'taskDownload', { v: task.subject })
+    case 'ipsw-download': return t(locale, 'taskDownloadIPSW', { v: task.subject })
     case 'recovery-download': return t(locale, 'taskRecoveryDownload', { name: task.subject })
     case 'vm-create': return t(locale, 'taskCreate', { name: task.subject })
     case 'runtime-install': return t(locale, 'taskRuntime', { v: task.subject })

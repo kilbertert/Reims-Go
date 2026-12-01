@@ -37,6 +37,68 @@ func (a *App) ListOfflineReleases() ([]installer.Release, error) {
 	return c.ListOffline(base, nil)
 }
 
+// ListIPSWReleases lists the Apple Silicon macOS IPSW releases Apple offers
+// for VirtualMac2,1 (macOS 14-27+), newest first.
+func (a *App) ListIPSWReleases() ([]installer.Release, error) {
+	c, err := a.installerClient()
+	if err != nil {
+		return nil, err
+	}
+	base := a.ctx
+	if base == nil {
+		base = context.Background()
+	}
+	return c.ListIPSW(base, nil)
+}
+
+// DownloadIPSW starts downloading an Apple Silicon macOS IPSW in the background
+// and returns its task ID. CancelTask pauses it and keeps the .part file for resume.
+func (a *App) DownloadIPSW(version string) (string, error) {
+	version = strings.TrimSpace(version)
+	if version == "" {
+		version = "latest"
+	}
+	c, err := a.installerClient()
+	if err != nil {
+		return "", err
+	}
+	for _, t := range tasks.list() {
+		if t.Kind == "ipsw-download" && t.Status == TaskRunning && strings.EqualFold(t.Subject, version) {
+			return t.ID, nil
+		}
+	}
+	a.ensureTaskEmitter()
+	base := a.ctx
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithCancel(base)
+	id := tasks.start("ipsw-download", version, "", cancel)
+	a.emitLog("installer", "Downloading macOS "+version+" ARM64 IPSW")
+	go func() {
+		defer cancel()
+		res, err := c.DownloadIPSW(ctx, version, func(u installer.Update) {
+			switch u.Kind {
+			case installer.KindStep, installer.KindNote:
+				a.emitLog("installer", u.Message)
+			}
+			tasks.update(id, u)
+		})
+		switch {
+		case err == nil:
+			a.emitLog("installer", "IPSW ready: "+res.Image)
+			tasks.finish(id, res.Image, nil)
+		case ctx.Err() != nil:
+			a.emitLog("installer", "IPSW download paused; starting it again continues where it stopped")
+			tasks.finish(id, "", context.Canceled)
+		default:
+			a.emitLog("installer", "IPSW download error: "+err.Error())
+			tasks.finish(id, "", err)
+		}
+	}()
+	return id, nil
+}
+
 // DownloadInstaller starts downloading an offline installer in the background
 // and returns its task ID. A download already running for the same release is
 // returned instead of starting another; CancelTask pauses it.

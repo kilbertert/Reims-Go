@@ -1247,21 +1247,27 @@ func (a *App) StartVM(name string) error {
 	tmpDir := a.cfg.TempDir()
 	a.mu.Unlock()
 	rep := host.Inspect(root)
-	if err := prep.CheckWHPX(rep); err != nil {
+	curDetail, _ := c.Show(context.Background(), name)
+	if err := prep.CheckRuntimeForVM(curDetail.IsArm64()); err != nil {
 		a.emitLog(name, "Start refused: "+err.Error())
 		return err
 	}
-	curDetail, _ := c.Show(context.Background(), name)
+	if err := prep.CheckWHPXForVM(rep, curDetail.IsArm64()); err != nil {
+		a.emitLog(name, "Start refused: "+err.Error())
+		return err
+	}
 	if err := prep.CheckMemory(curDetail.Memory, rep); err != nil {
 		a.emitLog(name, "Start refused: "+err.Error())
 		return err
 	}
 	a.cancelRebootWatcher(name)
+	a.tryAutoFinishEACSBeforeStart(context.Background(), prep, name, &curDetail)
 
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
 	var qmpAddr string
+	var watchKind string
 	if mgr != nil {
 		// Unified plugin-kernel start pipeline (§4.4): collect all vm.beforeStart
 		// intents (builtin + L1 rule hooks + L3 code hooks) and write merged
@@ -1271,13 +1277,15 @@ func (a *App) StartVM(name string) error {
 			VMName:        name,
 			VMDir:         curDetail.Directory,
 			DriverID:      builtin.IDDriverReimsMacOS,
+			IsArm64:       curDetail.IsArm64(),
+			NeedsEACS:     curDetail.NeedsEACS,
 			ExtraArgs:     curDetail.ExtraArgs,
 			HasInstaller:  curDetail.HasInstaller,
 			InstallerPath: curDetail.InstallerPath,
 			RuntimeKind:   prep.Runtime.Manifest.EffectiveKind(),
 			RuntimeCaps:   rtCaps,
 			HostFacts:     buildHostFacts(rep, rtCaps),
-			VMCaps:        driver.ReimsMacOSCapabilities,
+			VMCaps:        driver.CapabilitiesForDetail(curDetail),
 			State:         curDetail.State,
 		})
 		if blockErr != nil {
@@ -1315,9 +1323,15 @@ func (a *App) StartVM(name string) error {
 			_ = plugin.SaveArgLedger(curDetail.Directory, ledger)
 		}
 		for _, act := range reconciled.PostStart {
-			if act.Kind == "qmp.watch_cold_reboot" {
+			if act.Kind == "qmp.watch_eacs_reset" {
 				if addr, ok := act.Params["qmp_addr"].(string); ok && addr != "" {
 					qmpAddr = addr
+					watchKind = "eacs"
+				}
+			} else if act.Kind == "qmp.watch_cold_reboot" {
+				if addr, ok := act.Params["qmp_addr"].(string); ok && addr != "" {
+					qmpAddr = addr
+					watchKind = "cold_reboot"
 				}
 			}
 		}
@@ -1327,7 +1341,19 @@ func (a *App) StartVM(name string) error {
 			c.Env = append(c.Env, env...)
 		}
 		prep.Prepare(context.Background(), name, rep, &curDetail)
-		if rep.NeedsColdRebootWorkaround {
+		if curDetail.IsArm64() && curDetail.NeedsEACS {
+			sockPath := qmp.RebootSocketPath(curDetail.Directory, tmpDir, name)
+			_ = os.MkdirAll(filepath.Dir(sockPath), 0o755)
+			_ = os.Remove(sockPath)
+			merged := qmp.MergeWin10RebootUnixArgs(curDetail.ExtraArgs, sockPath)
+			if err := c.Set(context.Background(), reims.SetOpts{Name: name, ExtraArgs: &merged}, io.Discard, io.Discard); err != nil {
+				a.emitLog(name, "ARM64 EACS QMP watcher setup skipped: "+err.Error())
+			} else {
+				qmpAddr = "unix:" + sockPath
+				watchKind = "eacs"
+				curDetail.ExtraArgs = merged
+			}
+		} else if !curDetail.IsArm64() && rep.NeedsColdRebootWorkaround {
 			sockPath := qmp.RebootSocketPath(curDetail.Directory, tmpDir, name)
 			_ = os.MkdirAll(filepath.Dir(sockPath), 0o755)
 			_ = os.Remove(sockPath)
@@ -1336,7 +1362,15 @@ func (a *App) StartVM(name string) error {
 				a.emitLog(name, "Win10 cold-reboot extra-args setup skipped: "+err.Error())
 			} else {
 				qmpAddr = "unix:" + sockPath
+				watchKind = "cold_reboot"
 				curDetail.ExtraArgs = merged
+			}
+		} else if curDetail.IsArm64() && !curDetail.NeedsEACS {
+			cleaned := qmp.StripLegacyWin10RebootArgs(curDetail.ExtraArgs)
+			if cleaned != curDetail.ExtraArgs {
+				if err := c.Set(context.Background(), reims.SetOpts{Name: name, ExtraArgs: &cleaned}, io.Discard, io.Discard); err == nil {
+					curDetail.ExtraArgs = cleaned
+				}
 			}
 		}
 	}
@@ -1362,14 +1396,23 @@ func (a *App) StartVM(name string) error {
 		return err
 	}
 	if qmpAddr != "" && mgr == nil {
-		a.watchWin10ColdReboot(name, qmpAddr)
+		if watchKind == "eacs" {
+			a.watchEACSFirstBoot(name, qmpAddr)
+		} else {
+			a.watchWin10ColdReboot(name, qmpAddr)
+		}
 	}
 	if mgr != nil {
+		extra := map[string]any{}
+		if watchKind != "" {
+			extra["watch_kind"] = watchKind
+		}
 		mgr.Registry().Hooks().DispatchObserve(plugin.EventVMAfterStart, plugin.VMEventPayload{
 			VMName:   name,
 			VMDir:    curDetail.Directory,
 			DriverID: builtin.IDDriverReimsMacOS,
 			QMPAddr:  qmpAddr,
+			Extra:    extra,
 		})
 	}
 	a.startVMMonitor(name, curDetail, startAt)

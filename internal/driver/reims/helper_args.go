@@ -74,9 +74,26 @@ func StripGuestToolsArgs(existing string) string {
 	return strings.Join(cleaned, " ")
 }
 
+// GuestToolsUSBBus returns the QEMU USB bus name for the VM's architecture:
+// xhci.0 on q35-x86_64, and usb-bus.0 on vmapple-arm64 (upstream 3731afd
+// crates/reims-ctl/src/usb.rs:bus).
+func GuestToolsUSBBus(isArm64 bool) string {
+	if isArm64 {
+		return "usb-bus.0"
+	}
+	return "xhci.0"
+}
+
 // MergeGuestToolsArgs idempotently attaches toolsImgPath as a read-only USB
 // storage volume on xhci.0 (appearing as /Volumes/REIMSTOOLS in macOS).
 func MergeGuestToolsArgs(existing, toolsImgPath string) string {
+	return MergeGuestToolsArgsForArch(existing, toolsImgPath, false)
+}
+
+// MergeGuestToolsArgsForArch idempotently attaches toolsImgPath as a read-only
+// USB storage volume on the architecture's xHCI bus (`xhci.0` for x86-64,
+// `usb-bus.0` for vmapple-arm64).
+func MergeGuestToolsArgsForArch(existing, toolsImgPath string, isArm64 bool) string {
 	base := StripGuestToolsArgs(existing)
 	escapedPath := strings.ReplaceAll(toolsImgPath, ",", ",,")
 	escapedPath = strings.ReplaceAll(escapedPath, `\`, `/`)
@@ -84,7 +101,7 @@ func MergeGuestToolsArgs(existing, toolsImgPath string) string {
 	if strings.ContainsAny(driveVal, " \t") {
 		driveVal = `"` + strings.ReplaceAll(driveVal, `"`, `\"`) + `"`
 	}
-	toolsArgs := fmt.Sprintf("-drive %s -device usb-storage,id=reimstools-dev,drive=reimstools,bus=xhci.0", driveVal)
+	toolsArgs := fmt.Sprintf("-drive %s -device usb-storage,id=reimstools-dev,drive=reimstools,bus=%s", driveVal, GuestToolsUSBBus(isArm64))
 	if base == "" {
 		return toolsArgs
 	}

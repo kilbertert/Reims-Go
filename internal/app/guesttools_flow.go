@@ -203,7 +203,7 @@ func (a *App) syncGuestTools(c *reims.Client, name string, cur *reims.VMDetail) 
 		a.emitLog(name, "Warning: could not refresh REIMSTOOLS disk: "+err.Error())
 		return
 	}
-	merged := reims.MergeGuestToolsArgs(cur.ExtraArgs, imgPath)
+	merged := reims.MergeGuestToolsArgsForArch(cur.ExtraArgs, imgPath, cur.IsArm64())
 	if merged != cur.ExtraArgs {
 		if err := c.Set(context.Background(), reims.SetOpts{Name: name, ExtraArgs: &merged}, io.Discard, io.Discard); err == nil {
 			cur.ExtraArgs = merged
@@ -244,7 +244,7 @@ func (a *App) AttachGuestTools(name string) error {
 	if err := guesttools.BuildToolsDiskImage(imgPath, cfg); err != nil {
 		return fmt.Errorf("build REIMSTOOLS disk: %w", err)
 	}
-	merged := reims.MergeGuestToolsArgs(d.ExtraArgs, imgPath)
+	merged := reims.MergeGuestToolsArgsForArch(d.ExtraArgs, imgPath, d.IsArm64())
 	w := vmstart.LineWriter(func(line string) { a.emitLog(name, line) })
 	ctx := context.Background()
 	if merged != d.ExtraArgs {

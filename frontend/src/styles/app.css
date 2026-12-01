@@ -1330,6 +1330,7 @@ button.status-issue + .status-metric { margin-left: 6px; }
 .source-icon-apple { background: linear-gradient(145deg, #32a0ff 0%, #007aff 100%); }
 .source-icon-installer { background: linear-gradient(145deg, #ff9f0a 0%, #e07b00 100%); }
 .source-icon-disk { background: linear-gradient(145deg, #aeaeb2 0%, #636366 100%); }
+.source-icon-ipsw { background: linear-gradient(145deg, #8b5cf6 0%, #5b21b6 100%); }
 .source-title { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: var(--fw-strong); color: var(--text); }
 .source-title .badge { height: 18px; padding: 0 7px; font-size: 11px; }
 .source-sub { font-size: var(--fs-12); color: var(--text-3); }

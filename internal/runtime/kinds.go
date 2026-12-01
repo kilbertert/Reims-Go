@@ -154,6 +154,8 @@ func (m Manifest) EffectiveCapabilities() []string {
 			add("win10-compat")
 		case strings.Contains(low, "coroutine-fiber"):
 			add("win32-coroutine-fiber")
+		case strings.Contains(low, "arm64-tcg"):
+			add("arm64-tcg")
 		}
 	}
 	return out

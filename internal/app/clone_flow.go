@@ -41,6 +41,9 @@ func (a *App) CloneVMCoW(sourceName, cloneName string) error {
 	if err != nil {
 		return err
 	}
+	if src.IsArm64() {
+		return fmt.Errorf("CoW cloning is currently supported on x86-64 qcow2 VMs only")
+	}
 	if a.isVMRunning(ctx, c, sourceName, src) {
 		return fmt.Errorf("stop %s before deriving a CoW clone so the backing disk is clean", sourceName)
 	}

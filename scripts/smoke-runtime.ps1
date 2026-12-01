@@ -103,7 +103,9 @@ try {
         'licenses',
         'bin\reims-ctl.exe',
         'bin\reims-util.exe',
+        'bin\reims-restore.exe',
         'qemu\bin\qemu-system-x86_64.exe',
+        'qemu\bin\qemu-system-aarch64.exe',
         'qemu\bin\qemu-img.exe'
     )
     foreach ($rel in $required) {

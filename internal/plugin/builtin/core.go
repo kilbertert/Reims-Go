@@ -205,6 +205,7 @@ func defCore(ver string, cb HostCallbacks) plugin.PluginDef {
 					stepGuestLang(ctx, cb, p, &in)
 					stepWHPXFallback(cb, p, &in)
 					stepWin10ColdReboot(cb, p, &in)
+					stepEACSFirstBoot(cb, p, &in)
 					return in, nil
 				},
 			})
@@ -212,10 +213,17 @@ func defCore(ver string, cb HostCallbacks) plugin.PluginDef {
 				Event:   plugin.EventVMAfterStart,
 				Builtin: true,
 				Handler: func(_ context.Context, raw any) (any, error) {
-					// QMPAddr is only set when stepWin10ColdReboot asked for the watcher.
+					// QMPAddr is set when stepEACSFirstBoot or stepWin10ColdReboot asked for a watcher.
 					ev, ok := raw.(plugin.VMEventPayload)
-					if ok && ev.QMPAddr != "" && cb.StartColdReboot != nil {
-						cb.StartColdReboot(ev.VMName, ev.QMPAddr)
+					if ok && ev.QMPAddr != "" {
+						watchKind, _ := ev.Extra["watch_kind"].(string)
+						if watchKind == "eacs" {
+							if cb.StartEACSReset != nil {
+								cb.StartEACSReset(ev.VMName, ev.QMPAddr)
+							}
+						} else if cb.StartColdReboot != nil {
+							cb.StartColdReboot(ev.VMName, ev.QMPAddr)
+						}
 					}
 					return nil, nil
 				},
@@ -241,12 +249,13 @@ const (
 	keyOfflineHelper   = "reimshelp"
 	keyKernelIrqchip   = "kernel-irqchip"
 	keyWin10ColdReboot = "win10-cold-reboot"
+	keyEACSFirstBoot   = "eacs-first-boot"
 )
 
 // stepOfflineHelper attaches the REIMSHELP helper disk while an offline
 // installer is attached and clears it otherwise.
 func stepOfflineHelper(cb HostCallbacks, p plugin.BeforeStartPayload, in *plugin.StartIntent) {
-	if !p.HasInstaller || !reims.IsOfflineInstallerPath(p.InstallerPath) || cb.GetConfig == nil {
+	if p.IsArm64 || !p.HasInstaller || !reims.IsOfflineInstallerPath(p.InstallerPath) || cb.GetConfig == nil {
 		in.ClearKeys = append(in.ClearKeys, keyOfflineHelper)
 		return
 	}
@@ -268,7 +277,7 @@ func stepOfflineHelper(cb HostCallbacks, p plugin.BeforeStartPayload, in *plugin
 // stepRecoveryBoot applies a recovery-mode switch recorded while the VM was
 // running; updating OpenCore needs a stopped VM.
 func stepRecoveryBoot(ctx context.Context, cb HostCallbacks, p plugin.BeforeStartPayload, in *plugin.StartIntent) {
-	if p.VMDir == "" || cb.GetConfig == nil {
+	if p.IsArm64 || p.VMDir == "" || cb.GetConfig == nil {
 		return
 	}
 	marker := vmstart.ReadRecoveryMarker(p.VMDir)
@@ -300,7 +309,7 @@ func stepRecoveryBoot(ctx context.Context, cb HostCallbacks, p plugin.BeforeStar
 // stepGuestLang writes the saved macOS language into OpenCore NVRAM. It runs
 // after stepRecoveryBoot because rebuilding OpenCore drops it.
 func stepGuestLang(ctx context.Context, cb HostCallbacks, p plugin.BeforeStartPayload, in *plugin.StartIntent) {
-	if p.VMDir == "" || cb.GetConfig == nil {
+	if p.IsArm64 || p.VMDir == "" || cb.GetConfig == nil {
 		return
 	}
 	saved := opencore.ReadSavedGuestLang(p.VMDir)
@@ -343,7 +352,7 @@ func hasCap(caps []string, want string) bool {
 // stepWHPXFallback adds kernel-irqchip=off on hosts that reject the
 // nested-virtualization property when the runtime can't tolerate that.
 func stepWHPXFallback(cb HostCallbacks, p plugin.BeforeStartPayload, in *plugin.StartIntent) {
-	if !coreSettingOn(cb, SettingWHPXFallback) || !whpxFallbackNeeded(p.HostFacts) || hasCap(p.RuntimeCaps, "nested-virt-nonfatal") {
+	if p.IsArm64 || !coreSettingOn(cb, SettingWHPXFallback) || !whpxFallbackNeeded(p.HostFacts) || hasCap(p.RuntimeCaps, "nested-virt-nonfatal") {
 		in.ClearKeys = append(in.ClearKeys, keyKernelIrqchip)
 		return
 	}
@@ -364,7 +373,7 @@ func stepWHPXFallback(cb HostCallbacks, p plugin.BeforeStartPayload, in *plugin.
 // hosts without WHvResetPartition and asks for the reboot watcher.
 func stepWin10ColdReboot(cb HostCallbacks, p plugin.BeforeStartPayload, in *plugin.StartIntent) {
 	needs, _ := p.HostFacts["host.needs_cold_reboot"].(bool)
-	if !needs || !coreSettingOn(cb, SettingWin10ColdReboot) {
+	if p.IsArm64 || !needs || !coreSettingOn(cb, SettingWin10ColdReboot) {
 		in.ClearKeys = append(in.ClearKeys, keyWin10ColdReboot)
 		return
 	}
@@ -386,6 +395,37 @@ func stepWin10ColdReboot(cb HostCallbacks, p plugin.BeforeStartPayload, in *plug
 	in.PostStart = append(in.PostStart, plugin.PostStartAction{
 		PluginID: IDCore,
 		Kind:     "qmp.watch_cold_reboot",
+		Params:   map[string]any{"qmp_addr": "unix:" + sockPath},
+	})
+}
+
+// stepEACSFirstBoot attaches -no-reboot + a private QMP socket on an ARM64 VM's
+// initial EACS boot (`isc.pre-eacs` + `aux.pre-eacs` present) so Reims-Go catches
+// the post-obliteration guest-reset, runs `reims-restore finish-eacs`, and boots
+// straight into Setup Assistant.
+func stepEACSFirstBoot(cb HostCallbacks, p plugin.BeforeStartPayload, in *plugin.StartIntent) {
+	if !p.IsArm64 || !p.NeedsEACS {
+		in.ClearKeys = append(in.ClearKeys, keyEACSFirstBoot)
+		return
+	}
+	tmpDir := ""
+	if cb.GetConfig != nil {
+		cfg := cb.GetConfig()
+		tmpDir = cfg.TempDir()
+	}
+	sockPath := qmp.RebootSocketPath(p.VMDir, tmpDir, p.VMName)
+	_ = os.MkdirAll(filepath.Dir(sockPath), 0o755)
+	_ = os.Remove(sockPath)
+	in.Args = append(in.Args, plugin.ArgFragment{
+		PluginID: IDCore,
+		Key:      keyEACSFirstBoot,
+		Tokens:   plugin.SplitShellTokens(qmp.MergeWin10RebootUnixArgs("", sockPath)),
+		Builtin:  true,
+		Priority: 96,
+	})
+	in.PostStart = append(in.PostStart, plugin.PostStartAction{
+		PluginID: IDCore,
+		Kind:     "qmp.watch_eacs_reset",
 		Params:   map[string]any{"qmp_addr": "unix:" + sockPath},
 	})
 }

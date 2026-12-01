@@ -43,6 +43,9 @@ func resolveVMDiskPath(d reims.VMDetail) string {
 		}
 	}
 	if d.Directory != "" {
+		if d.IsArm64() {
+			return filepath.Join(d.Directory, "disk.img")
+		}
 		return filepath.Join(d.Directory, "disk.qcow2")
 	}
 	return ""

@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/vmstart"
+	"io"
 )
 
 // startHandoffTimeout bounds how long `vm start` waits for the window to
@@ -40,7 +42,10 @@ func startVM(ctx context.Context, cfg *config.Config, prep *vmstart.Prep, name s
 		// Preparation rewrites extra-args and the OpenCore image; never under a live VM.
 		return fmt.Errorf("%s", i18n.T(cfg.Locale, "vm.already_running", name))
 	}
-	if err := prep.CheckWHPX(rep); err != nil {
+	if err := prep.CheckRuntimeForVM(d.IsArm64()); err != nil {
+		return err
+	}
+	if err := prep.CheckWHPXForVM(rep, d.IsArm64()); err != nil {
 		return err
 	}
 	if err := prep.CheckMemory(d.Memory, rep); err != nil {
@@ -48,6 +53,12 @@ func startVM(ctx context.Context, cfg *config.Config, prep *vmstart.Prep, name s
 	}
 	if viaWindow && windowHandoffWorks {
 		return startInWindow(ctx, cfg, name)
+	}
+	if d.IsArm64() && d.NeedsEACS && prep.Runtime.HasArm64() {
+		if ferr := prep.Client.FinishEACS(ctx, prep.Runtime.ReimsRestorePath(), d.Directory, io.Discard, io.Discard); ferr == nil {
+			d.NeedsEACS = reims.NeedsEACS(d.Directory)
+			fmt.Fprintln(os.Stderr, "Completed pending ARM64 first-boot EACS finalization (finish-eacs).")
+		}
 	}
 
 	// Honour the core plugin's WHPX setting, as the window does.

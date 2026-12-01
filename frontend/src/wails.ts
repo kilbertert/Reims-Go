@@ -16,7 +16,7 @@ import {
 } from '../wailsjs/runtime/runtime'
 import type {
   ActiveThemePayload, AppState, CachedInstaller, DataRootChoice, DriverSummary,
-  LogEntry, PluginInfo, PluginUIContributions, RemoteRuntime, RuntimeKindSpec,
+  LogEntry, PluginInfo, PluginUIContributions, Release, RemoteRuntime, RuntimeKindSpec,
   Task, VMAffinityStatus, VMAffinityUpdate,
 } from './types'
 
@@ -141,6 +141,7 @@ export const api = {
   GetVMAffinity: boundGo.GetVMAffinity as (name: string) => Promise<VMAffinityStatus>,
   SetVMAffinity: boundGo.SetVMAffinity as (name: string, req: VMAffinityUpdate) => Promise<VMAffinityStatus>,
   ListInstallers: boundGo.ListInstallers as () => Promise<CachedInstaller[] | null>,
+  ListIPSWReleases: boundGo.ListIPSWReleases as () => Promise<Release[] | null>,
   ListRemoteRuntimes: boundGo.ListRemoteRuntimes as () => Promise<RemoteRuntime[] | null>,
   SuggestDataRoots: boundGo.SuggestDataRoots as () => Promise<DataRootChoice[] | null>,
   ListPlugins: boundGo.ListPlugins as () => Promise<PluginInfo[] | null>,

@@ -61,6 +61,8 @@ export function DownloadAndAttachOnlineRecovery(arg1:string,arg2:string):Promise
 
 export function DownloadAppUpdate():Promise<string>;
 
+export function DownloadIPSW(arg1:string):Promise<string>;
+
 export function DownloadInstaller(arg1:string):Promise<string>;
 
 export function EjectInstaller(arg1:string):Promise<void>;
@@ -72,6 +74,8 @@ export function EnableWHPX():Promise<void>;
 export function EnterRecovery(arg1:string):Promise<void>;
 
 export function ExportDiagnostics(arg1:string):Promise<string>;
+
+export function FinishEACS(arg1:string):Promise<void>;
 
 export function FinishInstall(arg1:string):Promise<void>;
 
@@ -120,6 +124,8 @@ export function InvokePluginCommand(arg1:string,arg2:string,arg3:Record<string, 
 export function LinkPluginDev(arg1:string):Promise<plugin.PluginInfo>;
 
 export function ListDrivers():Promise<Array<driver.DriverSummary>>;
+
+export function ListIPSWReleases():Promise<Array<installer.Release>>;
 
 export function ListInstallers():Promise<Array<installer.Cached>>;
 

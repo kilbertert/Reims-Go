@@ -66,6 +66,8 @@ type BeforeStartPayload struct {
 	VMName        string         `json:"vm_name"`
 	VMDir         string         `json:"vm_dir"`
 	DriverID      string         `json:"driver_id"`
+	IsArm64       bool           `json:"is_arm64,omitempty"`
+	NeedsEACS     bool           `json:"needs_eacs,omitempty"`
 	ExtraArgs     string         `json:"extra_args"`
 	HasInstaller  bool           `json:"has_installer"`
 	InstallerPath string         `json:"installer_path,omitempty"`
