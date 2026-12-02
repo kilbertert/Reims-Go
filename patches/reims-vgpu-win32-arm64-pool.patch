@@ -1,0 +1,34 @@
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 9ce42b2b6f2bf7f4b72c4de75bf7e395b67cfb59..f72ff5dc0502c382b0bd1ee9c6ec0926e413bfc0 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -612,12 +612,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             // The guest's processes take blocks of it for their buffers' slabs (`POOL`). An
+             // arm64 guest's processes use the blocks write-back, as an x86-64 guest's do: arm64
+             // boots under TCG and HVF ran on them with no fault (docs/graphics-kext/design.md,
+-            // "The Shared pool"). A Windows host offers it to an x86-64 guest alone, whose cost
+-            // under WHP was measured beside the region's (docs/qemu.md, "Windows hosts: the
+-            // Shared pool"): an arm64 guest runs under TCG there, where it was not measured.
+-            let pool_ledger = (shared_pool.as_ref())
+-                .filter(|_| !cfg!(windows) || config.guest_arch == GuestArch::X86_64)
+-                .map(Pool::ledger);
++            // "The Shared pool"). On Windows, `vmapple` TCG maps each pool block through
++            // `memory_region_init_ram_ptr` + `memory_region_add_subregion` like Linux TCG, so
++            // both x86-64 and arm64 guests can take the pool when QEMU provides the range.
++            let pool_ledger = shared_pool.as_ref().map(Pool::ledger);
+             // The one line of a device with no pool, whatever kept it from one.
+             if let Some(why) = no_pool(
+                 config.pool.is_some(),
+diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
+index 4d478448e98556625663d1f8b5154db79527ce31..579d4edff370e29640199a862bdba66eae7a3dad 100644
+--- a/crates/reims-vgpu/src/graphics/tests.rs
++++ b/crates/reims-vgpu/src/graphics/tests.rs
+@@ -13903,7 +13903,7 @@ fn a_guest_of_either_architecture_is_offered_the_pool() {
+             device.control.shared_pool.is_some(),
+         )
+     };
+-    assert_eq!(pool_of(GuestArch::Arm64), (!cfg!(windows), !cfg!(windows)));
++    assert_eq!(pool_of(GuestArch::Arm64), (true, true));
+     assert_eq!(pool_of(GuestArch::X86_64), (true, true));
+     let raised = Arc::new(AtomicU32::new(0));
+     assert!(headless(&raised).control.shared_pool.is_none());

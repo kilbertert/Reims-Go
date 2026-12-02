@@ -133,7 +133,7 @@ index 98a2fcbfdd63f6db2df1d6f881fee31887359a8b..c46aaf0a3830781b65c8154388fafed7
          assert!(!dir.exists());
      }
 diff --git a/crates/reims-ctl/src/host.rs b/crates/reims-ctl/src/host.rs
-index cd2da3b7dd11fa168f2a7750f7acbc7b83f33888..15c6b3e42bbb2b1ce8eee23f6817785e43276161 100644
+index cd2da3b7dd11fa168f2a7750f7acbc7b83f33888..b504f6c55d1b1e5d89af4d204c1fc311adc0aed6 100644
 --- a/crates/reims-ctl/src/host.rs
 +++ b/crates/reims-ctl/src/host.rs
 @@ -24,7 +24,7 @@ use std::fmt;
@@ -163,7 +163,17 @@ index cd2da3b7dd11fa168f2a7750f7acbc7b83f33888..15c6b3e42bbb2b1ce8eee23f6817785e
              Profile::VmappleArm64 => "qemu-system-aarch64",
          }
      }
-@@ -233,7 +233,7 @@ impl Profile {
+@@ -210,6 +210,9 @@ impl Profile {
+     pub fn accel_arg(self, host: Host) -> &'static str {
+         match (self, self.accel(host)) {
+             (Profile::VmappleArm64, "hvf") => "hvf,kernel-irqchip=on",
++            (Profile::VmappleArm64, "tcg") if host.os == Os::Windows => {
++                "tcg,thread=multi,tb-size=2048"
++            }
+             (Profile::VmappleArm64, "tcg") => "tcg,thread=multi",
+             (_, accel) => accel,
+         }
+@@ -233,7 +236,7 @@ impl Profile {
      /// [`crate::qemu`]'s module doc), and its section committed whole on Windows. The arm64
      /// machine's memfd is allocated as the guest touches it.
      pub fn ram_whole_at_start(self, host: Host) -> bool {
@@ -172,7 +182,7 @@ index cd2da3b7dd11fa168f2a7750f7acbc7b83f33888..15c6b3e42bbb2b1ce8eee23f6817785e
      }
  
      /// Whether a Vulkan GPU can be chosen: the library runs on the host's Vulkan GPUs on Linux
-@@ -307,7 +307,14 @@ mod tests {
+@@ -307,7 +310,14 @@ mod tests {
          assert_eq!(arm.accel_arg(arm_linux), "kvm");
          assert!(arm.memfd_ram(arm_linux) && arm.gpu_choice(arm_linux));
          assert!(arm.describe(arm_linux).ends_with("KVM)"));
@@ -188,7 +198,7 @@ index cd2da3b7dd11fa168f2a7750f7acbc7b83f33888..15c6b3e42bbb2b1ce8eee23f6817785e
          for (os, arch) in [
              (Os::Mac, Arch::X86_64),
              (Os::Windows, Arch::Aarch64),
-@@ -326,12 +333,20 @@ mod tests {
+@@ -326,12 +336,20 @@ mod tests {
              arch: Arch::X86_64,
          };
          let q35 = Profile::Q35X86_64;
@@ -202,7 +212,7 @@ index cd2da3b7dd11fa168f2a7750f7acbc7b83f33888..15c6b3e42bbb2b1ce8eee23f6817785e
          assert!(q35.gpu_choice(windows));
          assert!(q35.describe(windows).ends_with("WHPX)"));
 +        assert_eq!(arm.accel(windows), "tcg");
-+        assert_eq!(arm.accel_arg(windows), "tcg,thread=multi");
++        assert_eq!(arm.accel_arg(windows), "tcg,thread=multi,tb-size=2048");
 +        assert!(arm.section_ram(windows) && !arm.memfd_ram(windows));
 +        assert!(arm.ram_whole_at_start(windows));
 +        assert!(arm.gpu_choice(windows));
@@ -283,7 +293,7 @@ index b3a247722383f470acdf02c4c7725fc5b517a65d..c0c9f4d28eb8c8201afd7468de05d8d8
  
  /// The IPSW a create named.
 diff --git a/crates/reims-ctl/src/qemu.rs b/crates/reims-ctl/src/qemu.rs
-index 4c80cfba7ba75e5494ba2d8855360c2d7468516e..51464230dbc97dd0f673d467eefe53d9ba48893f 100644
+index 4c80cfba7ba75e5494ba2d8855360c2d7468516e..307f726a90c0aac15d40e3398d9b3de45b637b5f 100644
 --- a/crates/reims-ctl/src/qemu.rs
 +++ b/crates/reims-ctl/src/qemu.rs
 @@ -537,6 +537,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
@@ -319,7 +329,7 @@ index 4c80cfba7ba75e5494ba2d8855360c2d7468516e..51464230dbc97dd0f673d467eefe53d9
 +        };
 +        let inv = invocation(&arm64_vm(), &arm64_ctx(win)).unwrap();
 +        assert!(
-+            has(&inv.args, &["-accel", "tcg,thread=multi"]),
++            has(&inv.args, &["-accel", "tcg,thread=multi,tb-size=2048"]),
 +            "{:?}",
 +            inv.args
 +        );
