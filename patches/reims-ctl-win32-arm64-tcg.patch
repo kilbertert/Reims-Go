@@ -1,8 +1,18 @@
 diff --git a/crates/reims-ctl/build.rs b/crates/reims-ctl/build.rs
-index bc02d08..513f5bd 100644
+index bc02d083be07fe368a7a0a6675439767d2029d02..33d156070be2b33ea47902bf786f4d0b17d5160f 100644
 --- a/crates/reims-ctl/build.rs
 +++ b/crates/reims-ctl/build.rs
-@@ -24,19 +24,11 @@ fn main() {
+@@ -12,9 +12,6 @@
+ //!   `CFLAGS`, and linked with the `LDFLAGS` by the toolchain's own lld (rust-lld, as GNU's
+ //!   `ld.lld`), so the build needs clang and no lld of the host's. Where clang can't build it,
+ //!   reims-ctl carries no module, says so as it builds, and refuses to start an arm64 VM.
+-//!
+-//! A reims-ctl for Windows, which runs no arm64 VM (src/host.rs), carries neither the arm64 set
+-//! nor the module.
+ 
+ use std::fmt::Write as _;
+ use std::path::{Path, PathBuf};
+@@ -24,19 +21,11 @@ fn main() {
      let crate_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
      let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
      let out = out_dir.join("set.rs");
@@ -28,7 +38,7 @@ index bc02d08..513f5bd 100644
          "/// guest/prebuilt/set.toml's set, in its order.\n\
           pub static SET: Option<&[Kext]> = {};\n\
 diff --git a/crates/reims-ctl/src/cli.rs b/crates/reims-ctl/src/cli.rs
-index 905ddae..30c6ffb 100644
+index 905ddaea52661f36d81b283a14c06c2f47dfd9b9..bb914cf798c73640e89ef204eccd2c928be007ac 100644
 --- a/crates/reims-ctl/src/cli.rs
 +++ b/crates/reims-ctl/src/cli.rs
 @@ -1989,9 +1989,9 @@ fn doctor_on(
@@ -43,7 +53,7 @@ index 905ddae..30c6ffb 100644
          crate::host::Os::Linux
          | crate::host::Os::Mac
          | crate::host::Os::Windows
-@@ -2065,18 +2065,34 @@ fn needs_kvm(host: Host, vms: &[Vm]) -> bool {
+@@ -2065,18 +2065,36 @@ fn needs_kvm(host: Host, vms: &[Vm]) -> bool {
      vms.iter().any(|vm| kvm(vm.config.profile))
  }
  
@@ -70,7 +80,9 @@ index 905ddae..30c6ffb 100644
          "hypervisor platform",
          match whpx {
              Some(true) => "on, with a hypervisor running".into(),
-+            Some(false) if !required => "on, with no hypervisor running; arm64 VMs run on TCG without it".into(),
++            Some(false) if !required => {
++                "on, with no hypervisor running; arm64 VMs run on TCG without it".into()
++            }
              Some(false) => "on, but it answers that no hypervisor runs: turn virtualization \
                              (VT-x or AMD-V) on in the PC's firmware settings"
                  .into(),
@@ -81,7 +93,7 @@ index 905ddae..30c6ffb 100644
                       Hypervisor Platform in Windows Features (optionalfeatures), then restart"
                  .into(),
 diff --git a/crates/reims-ctl/src/create.rs b/crates/reims-ctl/src/create.rs
-index 98a2fcb..8f5ac24 100644
+index 98a2fcbfdd63f6db2df1d6f881fee31887359a8b..c46aaf0a3830781b65c8154388fafed7b348e113 100644
 --- a/crates/reims-ctl/src/create.rs
 +++ b/crates/reims-ctl/src/create.rs
 @@ -1500,8 +1500,8 @@ mod tests {
@@ -95,7 +107,7 @@ index 98a2fcb..8f5ac24 100644
      }
  
      /// A failed or stopped restore leaves no VM: its directory goes, with what the restore wrote,
-@@ -1683,11 +1683,11 @@ mod tests {
+@@ -1683,13 +1683,19 @@ mod tests {
              .unwrap_err()
              .to_string();
          assert!(e.starts_with("an IPSW makes an arm64 VM"), "{e}");
@@ -106,12 +118,22 @@ index 98a2fcb..8f5ac24 100644
              arch: crate::host::Arch::X86_64,
          };
 -        let e = create_with(arm64_spec(&env), win, &mut |_| {}, &Fake::Succeeds, &cancel)
-+        let e = create_with(arm64_spec(&env), intel_mac, &mut |_| {}, &Fake::Succeeds, &cancel)
-             .unwrap_err()
-             .to_string();
+-            .unwrap_err()
+-            .to_string();
++        let e = create_with(
++            arm64_spec(&env),
++            intel_mac,
++            &mut |_| {},
++            &Fake::Succeeds,
++            &cancel,
++        )
++        .unwrap_err()
++        .to_string();
          assert_eq!(e, crate::host::UNSUPPORTED);
+         assert!(!dir.exists());
+     }
 diff --git a/crates/reims-ctl/src/host.rs b/crates/reims-ctl/src/host.rs
-index cd2da3b..15c6b3e 100644
+index cd2da3b7dd11fa168f2a7750f7acbc7b83f33888..15c6b3e42bbb2b1ce8eee23f6817785e43276161 100644
 --- a/crates/reims-ctl/src/host.rs
 +++ b/crates/reims-ctl/src/host.rs
 @@ -24,7 +24,7 @@ use std::fmt;
@@ -189,7 +211,7 @@ index cd2da3b..15c6b3e 100644
      }
  
 diff --git a/crates/reims-ctl/src/install.rs b/crates/reims-ctl/src/install.rs
-index f44f5ad..725a932 100644
+index f44f5ad4c21498f54344315d0f4e465d0357e623..725a932ebccc8714d7fe0248a3dbc6d5fb965d0b 100644
 --- a/crates/reims-ctl/src/install.rs
 +++ b/crates/reims-ctl/src/install.rs
 @@ -84,7 +84,26 @@ impl Install {
@@ -245,20 +267,23 @@ index f44f5ad..725a932 100644
 +    }
  }
 diff --git a/crates/reims-ctl/src/ipsw.rs b/crates/reims-ctl/src/ipsw.rs
-index b3a2477..8fb69d6 100644
+index b3a247722383f470acdf02c4c7725fc5b517a65d..c0c9f4d28eb8c8201afd7468de05d8d86ee8ba74 100644
 --- a/crates/reims-ctl/src/ipsw.rs
 +++ b/crates/reims-ctl/src/ipsw.rs
-@@ -32,7 +32,7 @@ pub fn on_disk() -> Vec<OnDisk> {
+@@ -32,7 +32,10 @@ pub fn on_disk() -> Vec<OnDisk> {
  /// Whether a create's `--ipsw` names a file rather than a release: a path, or a name that is
  /// there.
  pub fn is_path(s: &str) -> bool {
 -    s.contains('/') || s.ends_with(".ipsw") || Path::new(s).exists()
-+    s.contains('/') || (cfg!(windows) && s.contains('\\')) || s.ends_with(".ipsw") || Path::new(s).exists()
++    s.contains('/')
++        || (cfg!(windows) && s.contains('\\'))
++        || s.ends_with(".ipsw")
++        || Path::new(s).exists()
  }
  
  /// The IPSW a create named.
 diff --git a/crates/reims-ctl/src/qemu.rs b/crates/reims-ctl/src/qemu.rs
-index 4c80cfb..dd14b8f 100644
+index 4c80cfba7ba75e5494ba2d8855360c2d7468516e..51464230dbc97dd0f673d467eefe53d9ba48893f 100644
 --- a/crates/reims-ctl/src/qemu.rs
 +++ b/crates/reims-ctl/src/qemu.rs
 @@ -537,6 +537,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
@@ -282,7 +307,7 @@ index 4c80cfb..dd14b8f 100644
      }
      push(&["-smp", &c.cpus.to_string()]);
      push(&["-bios", &boot.ambrosia.to_string_lossy()]);
-@@ -1480,6 +1487,33 @@ pub(crate) mod tests {
+@@ -1480,6 +1487,40 @@ pub(crate) mod tests {
          assert!(e.contains(crate::disks::ONLY), "{e}");
      }
  
@@ -293,7 +318,11 @@ index 4c80cfb..dd14b8f 100644
 +            arch: crate::host::Arch::X86_64,
 +        };
 +        let inv = invocation(&arm64_vm(), &arm64_ctx(win)).unwrap();
-+        assert!(has(&inv.args, &["-accel", "tcg,thread=multi"]), "{:?}", inv.args);
++        assert!(
++            has(&inv.args, &["-accel", "tcg,thread=multi"]),
++            "{:?}",
++            inv.args
++        );
 +        assert!(
 +            inv.args
 +                .iter()
@@ -307,7 +336,10 @@ index 4c80cfb..dd14b8f 100644
 +            inv.args
 +        );
 +        assert!(
-+            has(&inv.args, &["-object", "memory-backend-ram,id=ram,size=8192M,share=on"]),
++            has(
++                &inv.args,
++                &["-object", "memory-backend-ram,id=ram,size=8192M,share=on"]
++            ),
 +            "{:?}",
 +            inv.args
 +        );
@@ -317,7 +349,7 @@ index 4c80cfb..dd14b8f 100644
      #[test]
      fn the_librarys_warnings_are_logged_with_logs_off() {
 diff --git a/scripts/install-ctl.sh b/scripts/install-ctl.sh
-index d5f3235..38084f9 100755
+index d5f32359099616d0579589fbba4f65bd1b678a4b..38084f96391702859c86e075a39638618a852955 100755
 --- a/scripts/install-ctl.sh
 +++ b/scripts/install-ctl.sh
 @@ -133,9 +133,9 @@ case "$OS/$ARCH" in

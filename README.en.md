@@ -54,7 +54,7 @@ Reims-Go is a Windows desktop app for [reims-vgpu](https://github.com/steelbrain
 ## Highlights
 
 - **GPU acceleration**: macOS Metal graphics run on your Windows GPU through Vulkan.
-- **Dual-architecture support**: runs macOS 11–26 natively via WHPX (x86-64), and also supports ARM64 macOS 14–27+ on x86-64 Windows via QEMU MTTCG + `reims-vgpu` with direct Apple IPSW downloads and automatic first-boot EACS completion (real-host timing and macOS 27 Guest Tools HFS+ mount pending verification).
+- **Dual-architecture support**: runs macOS 11–26 natively via WHPX (x86-64), and also supports ARM64 macOS 14–27+ on x86-64 Windows via QEMU MTTCG + `reims-vgpu` with direct Apple IPSW downloads and automatic first-boot EACS completion.
 - **Nothing to compile**: download one exe and run it. The app installs the runtime for you, and switches to the GitCode mirror when GitHub is unreachable.
 - **No typing during install**: installers come straight from Apple. One click in Recovery types the install command, which erases the disk and starts installing.
 

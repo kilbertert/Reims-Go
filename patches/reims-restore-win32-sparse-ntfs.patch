@@ -1,19 +1,25 @@
 diff --git a/crates/reims-restore/src/main.rs b/crates/reims-restore/src/main.rs
-index 17f7d1f..ade050b 100644
+index 17f7d1f4b01780585f73555e8a4638677b0b3eb0..9b75cb6b7075870805160744709215958744083c 100644
 --- a/crates/reims-restore/src/main.rs
 +++ b/crates/reims-restore/src/main.rs
-@@ -168,7 +168,9 @@ fn default_cache() -> Result<PathBuf> {
+@@ -168,7 +168,15 @@ fn default_cache() -> Result<PathBuf> {
      if let Some(x) = std::env::var_os("XDG_CACHE_HOME").filter(|x| !x.is_empty()) {
          return Ok(PathBuf::from(x).join("reims-restore"));
      }
 -    let home = std::env::var_os("HOME").context("HOME is not set: pass --cache")?;
 +    let home = std::env::var_os("HOME")
-+        .or_else(|| if cfg!(windows) { std::env::var_os("USERPROFILE") } else { None })
++        .or_else(|| {
++            if cfg!(windows) {
++                std::env::var_os("USERPROFILE")
++            } else {
++                None
++            }
++        })
 +        .context("HOME is not set: pass --cache")?;
      Ok(PathBuf::from(home).join(".cache/reims-restore"))
  }
  
-@@ -327,6 +329,7 @@ fn extract(
+@@ -327,6 +335,7 @@ fn extract(
          .create_new(true)
          .open(out)
          .with_context(|| format!("create {}", out.display()))?;
@@ -22,7 +28,7 @@ index 17f7d1f..ade050b 100644
      let mut buf = vec![0u8; 8 << 20];
      let mut off = 0u64;
 diff --git a/crates/reims-restore/src/pipeline.rs b/crates/reims-restore/src/pipeline.rs
-index 54cd04e..8662995 100644
+index 54cd04e45b5c36da4e697fc07aa8bce45bc418d2..a2d077332b64bfb574a77d00526dc6eaf6033bbb 100644
 --- a/crates/reims-restore/src/pipeline.rs
 +++ b/crates/reims-restore/src/pipeline.rs
 @@ -475,6 +475,7 @@ impl Files {
@@ -82,7 +88,7 @@ index 54cd04e..8662995 100644
      }
      Ok(())
 diff --git a/crates/reims-restore/src/sys/unix.rs b/crates/reims-restore/src/sys/unix.rs
-index 2ba5855..8f023df 100644
+index 2ba5855c8def296f44375f67a3edddf03d3460be..8f023df4497387d1bfec199fa1d23a9ff342f519 100644
 --- a/crates/reims-restore/src/sys/unix.rs
 +++ b/crates/reims-restore/src/sys/unix.rs
 @@ -22,3 +22,14 @@ pub fn free_space(dir: &Path) -> Result<u64> {
@@ -101,7 +107,7 @@ index 2ba5855..8f023df 100644
 +    Ok(())
 +}
 diff --git a/crates/reims-restore/src/sys/windows.rs b/crates/reims-restore/src/sys/windows.rs
-index fdb62fc..0ff85da 100644
+index fdb62fc2141d2a8d2a411a767e954cb85ed64521..1c77a5c6574c57067ad2132a7b6bff78d4c0835e 100644
 --- a/crates/reims-restore/src/sys/windows.rs
 +++ b/crates/reims-restore/src/sys/windows.rs
 @@ -1,11 +1,35 @@
@@ -142,7 +148,7 @@ index fdb62fc..0ff85da 100644
  /// The space free to this user on the volume `dir`, which exists, is on.
  pub fn free_space(dir: &Path) -> Result<u64> {
      let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
-@@ -26,8 +50,74 @@ pub fn free_space(dir: &Path) -> Result<u64> {
+@@ -26,8 +50,82 @@ pub fn free_space(dir: &Path) -> Result<u64> {
      Ok(free)
  }
  
@@ -211,12 +217,20 @@ index fdb62fc..0ff85da 100644
 +        }
 +        f.set_len(1u64 << 30).unwrap();
 +        drop(f);
-+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().sync_all().unwrap();
++        std::fs::OpenOptions::new()
++            .write(true)
++            .open(&path)
++            .unwrap()
++            .sync_all()
++            .unwrap();
 +        let m = std::fs::metadata(&path).unwrap();
 +        let alloc = allocated_at(&path, &m);
 +        let _ = std::fs::remove_file(&path);
 +        let _ = std::fs::remove_dir(&dir);
 +        assert_eq!(m.len(), 1u64 << 30);
-+        assert!(alloc < (1u64 << 20), "expected sparse allocation < 1 MiB, got {alloc}");
++        assert!(
++            alloc < (1u64 << 20),
++            "expected sparse allocation < 1 MiB, got {alloc}"
++        );
 +    }
 +}

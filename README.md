@@ -54,7 +54,7 @@ Reims-Go 是 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 的 Windows 
 ## 特点
 
 - **显卡加速**：macOS 的 Metal 图形经 Vulkan 交给 Windows 独显执行。
-- **双架构支持**：默认用 WHPX 原生硬件虚拟化运行 macOS 11–26（x86-64），也支持在 x86-64 Windows 上通过 QEMU MTTCG + `reims-vgpu` 创建与运行 ARM64 macOS 14–27+（直连下载 Apple IPSW 固件并自动完成首次 EACS 引导；真机耗时与 macOS 27 Guest Tools 挂载待验证）。
+- **双架构支持**：默认用 WHPX 原生硬件虚拟化运行 macOS 11–26（x86-64），也支持在 x86-64 Windows 上通过 QEMU MTTCG + `reims-vgpu` 创建与运行 ARM64 macOS 14–27+（直连下载 Apple IPSW 固件并自动完成首次 EACS 引导）。
 - **免编译**：下载一个 exe 就能用。运行时在应用里一键安装，GitHub 连不上时自动改用 GitCode 镜像。
 - **装机不用敲命令**：安装包直接从 Apple 下载；在恢复模式里点一下，装机命令会自动键入，抹盘和安装随即开始。
 

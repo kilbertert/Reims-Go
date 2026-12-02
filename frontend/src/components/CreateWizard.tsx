@@ -215,10 +215,13 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, activeRuntimeSuppo
 
   const switchArch = (nextArch: 'x86_64' | 'arm64') => {
     if (nextArch === (opts.arch ?? 'x86_64')) return
+    const x86Rec = recommendedCPUs(host)
+    const armRec = Math.min(4, x86Rec)
     if (nextArch === 'arm64') {
       set({
         arch: 'arm64',
         name: opts.name === 'macos-tahoe' ? 'macos-27' : opts.name,
+        cpus: opts.cpus === x86Rec ? armRec : opts.cpus,
         source_mode: 'ipsw',
         offline: false,
         macos: '',
@@ -233,6 +236,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, activeRuntimeSuppo
       set({
         arch: 'x86_64',
         name: opts.name === 'macos-27' ? 'macos-tahoe' : opts.name,
+        cpus: opts.cpus === armRec ? x86Rec : opts.cpus,
         source_mode: 'offline',
         offline: true,
         ipsw: '',
@@ -281,7 +285,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, activeRuntimeSuppo
   const selectedGPU = findGPU(host, opts.gpu)
   const selectedGPUHint = gpuCompatHint(locale, selectedGPU)
   const threads = Math.max(host.logical_cpus || 0, 1)
-  const cpuRec = recommendedCPUs(host)
+  const cpuRec = isArm64 ? Math.min(4, recommendedCPUs(host)) : recommendedCPUs(host)
   const memRec = recommendedMemoryGB(host)
   const memSafe = memorySafeLimitGB(host)
   const memMax = Math.max(Math.floor((host.total_ram_gb || 16) * 0.85), memRec, 4)
