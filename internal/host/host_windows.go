@@ -26,6 +26,7 @@ var (
 	procSetProcessAffinityMask           = kernel32.NewProc("SetProcessAffinityMask")
 	procGetProcessAffinityMask           = kernel32.NewProc("GetProcessAffinityMask")
 	procSetProcessInformation            = kernel32.NewProc("SetProcessInformation")
+	procSetPriorityClass                 = kernel32.NewProc("SetPriorityClass")
 	procCloseHandle                      = kernel32.NewProc("CloseHandle")
 
 	advapi32             = syscall.NewLazyDLL("advapi32.dll")
@@ -45,10 +46,13 @@ const (
 	regMultiSZ              = 7
 	processSetInformation          = 0x0200
 	processQueryLimitedInformation = 0x1000
-	processPowerThrottlingClass    = 4
-	powerThrottlingCurrentVersion  = 1
-	powerThrottlingExecutionSpeed  = 0x1
-	whvCapHypervisorPresent        = 0x00000001
+	processPowerThrottlingClass          = 4
+	powerThrottlingCurrentVersion        = 1
+	powerThrottlingExecutionSpeed        = 0x1
+	powerThrottlingIgnoreTimerResolution = 0x4
+	normalPriorityClass                  = 0x00000020
+	aboveNormalPriorityClass             = 0x00008000
+	whvCapHypervisorPresent              = 0x00000001
 )
 
 type memoryStatusEx struct {
@@ -222,8 +226,8 @@ type processPowerThrottlingState struct {
 }
 
 // DisableProcessPowerThrottling opts pid out of Windows EcoQoS execution-speed
-// power throttling so background / unfocused QEMU threads are not parked onto
-// efficiency or LP-E cores by the scheduler.
+// and timer-resolution power throttling so background / unfocused QEMU threads
+// are not parked onto efficiency cores or coalesced to coarse 15.6 ms timers.
 func DisableProcessPowerThrottling(pid uint32) error {
 	if err := procSetProcessInformation.Find(); err != nil {
 		return err
@@ -235,7 +239,7 @@ func DisableProcessPowerThrottling(pid uint32) error {
 	defer procCloseHandle.Call(h)
 	state := processPowerThrottlingState{
 		Version:     powerThrottlingCurrentVersion,
-		ControlMask: powerThrottlingExecutionSpeed,
+		ControlMask: powerThrottlingExecutionSpeed | powerThrottlingIgnoreTimerResolution,
 		StateMask:   0,
 	}
 	r, _, err := procSetProcessInformation.Call(
@@ -245,7 +249,41 @@ func DisableProcessPowerThrottling(pid uint32) error {
 		uintptr(unsafe.Sizeof(state)),
 	)
 	if r == 0 {
+		// Older Windows builds may reject PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+		// fall back to disabling ExecutionSpeed EcoQoS alone.
+		state.ControlMask = powerThrottlingExecutionSpeed
+		r, _, err = procSetProcessInformation.Call(
+			h,
+			uintptr(processPowerThrottlingClass),
+			uintptr(unsafe.Pointer(&state)),
+			uintptr(unsafe.Sizeof(state)),
+		)
+	}
+	if r == 0 {
 		return fmt.Errorf("SetProcessInformation(ProcessPowerThrottling, %d): %w", pid, err)
+	}
+	return nil
+}
+
+// SetProcessAboveNormalPriority raises pid to ABOVE_NORMAL_PRIORITY_CLASS when
+// aboveNormal is true (reducing scheduler preemption latency for QEMU's TCG
+// vCPU and MSI-X / input main-loop threads), or restores NORMAL_PRIORITY_CLASS.
+func SetProcessAboveNormalPriority(pid uint32, aboveNormal bool) error {
+	if err := procSetPriorityClass.Find(); err != nil {
+		return err
+	}
+	h, _, err := procOpenProcess.Call(uintptr(processSetInformation), 0, uintptr(pid))
+	if h == 0 {
+		return fmt.Errorf("OpenProcess(%d): %w", pid, err)
+	}
+	defer procCloseHandle.Call(h)
+	cls := uintptr(normalPriorityClass)
+	if aboveNormal {
+		cls = uintptr(aboveNormalPriorityClass)
+	}
+	r, _, err := procSetPriorityClass.Call(h, cls)
+	if r == 0 {
+		return fmt.Errorf("SetPriorityClass(%d, 0x%X): %w", pid, cls, err)
 	}
 	return nil
 }

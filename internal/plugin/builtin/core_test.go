@@ -200,7 +200,7 @@ func TestCoreArm64AndEACSStartIntent(t *testing.T) {
 	}
 	reg.Reconcile(context.Background())
 
-	dispatch := func(needsEACS bool) plugin.StartIntent {
+	dispatch := func(needsEACS bool, extraArgs string) plugin.StartIntent {
 		intents, err := reg.Hooks().DispatchBeforeStart(context.Background(), plugin.BeforeStartPayload{
 			VMName:    "mac27",
 			VMDir:     t.TempDir(),
@@ -208,6 +208,7 @@ func TestCoreArm64AndEACSStartIntent(t *testing.T) {
 			HostFacts: map[string]any{"host.needs_cold_reboot": true, "host.whpx_irqchip": true, "host.whpx_nested_virt": false},
 			IsArm64:   true,
 			NeedsEACS: needsEACS,
+			ExtraArgs: extraArgs,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -221,9 +222,9 @@ func TestCoreArm64AndEACSStartIntent(t *testing.T) {
 		return plugin.StartIntent{}
 	}
 
-	in := dispatch(true)
-	if !slices.Equal(argKeys(in), []string{keyEACSFirstBoot}) {
-		t.Fatalf("ARM64+EACS: want only %s arg, got %v", keyEACSFirstBoot, argKeys(in))
+	in := dispatch(true, "")
+	if !slices.Equal(argKeys(in), []string{keyEACSFirstBoot, keyArm64TCGCPU}) {
+		t.Fatalf("ARM64+EACS: want [%s %s] args, got %v", keyEACSFirstBoot, keyArm64TCGCPU, argKeys(in))
 	}
 	for _, k := range []string{keyOfflineHelper, keyKernelIrqchip, keyWin10ColdReboot} {
 		if !slices.Contains(in.ClearKeys, k) {
@@ -234,13 +235,18 @@ func TestCoreArm64AndEACSStartIntent(t *testing.T) {
 		t.Fatalf("ARM64+EACS: want qmp.watch_eacs_reset watcher, got %+v", in.PostStart)
 	}
 
-	in = dispatch(false)
-	if len(in.Args) != 0 || len(in.PostStart) != 0 {
-		t.Fatalf("ARM64 steady-state: want no args or post-start, got args %v post %+v", argKeys(in), in.PostStart)
+	in = dispatch(false, "")
+	if !slices.Equal(argKeys(in), []string{keyArm64TCGCPU}) || len(in.PostStart) != 0 {
+		t.Fatalf("ARM64 steady-state: want [%s] and no post-start, got args %v post %+v", keyArm64TCGCPU, argKeys(in), in.PostStart)
 	}
 	for _, k := range []string{keyOfflineHelper, keyKernelIrqchip, keyWin10ColdReboot, keyEACSFirstBoot} {
 		if !slices.Contains(in.ClearKeys, k) {
 			t.Errorf("ARM64 steady-state: want %s cleared, got %v", k, in.ClearKeys)
 		}
+	}
+
+	in = dispatch(false, "-cpu cortex-a76")
+	if len(in.Args) != 0 || !slices.Contains(in.ClearKeys, keyArm64TCGCPU) {
+		t.Fatalf("ARM64 custom -cpu: want %s cleared and no args, got args %v clear %v", keyArm64TCGCPU, argKeys(in), in.ClearKeys)
 	}
 }

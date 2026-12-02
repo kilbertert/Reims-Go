@@ -206,6 +206,7 @@ func defCore(ver string, cb HostCallbacks) plugin.PluginDef {
 					stepWHPXFallback(cb, p, &in)
 					stepWin10ColdReboot(cb, p, &in)
 					stepEACSFirstBoot(cb, p, &in)
+					stepArm64TCGFastPath(p, &in)
 					return in, nil
 				},
 			})
@@ -250,6 +251,7 @@ const (
 	keyKernelIrqchip   = "kernel-irqchip"
 	keyWin10ColdReboot = "win10-cold-reboot"
 	keyEACSFirstBoot   = "eacs-first-boot"
+	keyArm64TCGCPU     = "arm64-tcg-cpu"
 )
 
 // stepOfflineHelper attaches the REIMSHELP helper disk while an offline
@@ -427,5 +429,22 @@ func stepEACSFirstBoot(cb HostCallbacks, p plugin.BeforeStartPayload, in *plugin
 		PluginID: IDCore,
 		Kind:     "qmp.watch_eacs_reset",
 		Params:   map[string]any{"qmp_addr": "unix:" + sockPath},
+	})
+}
+
+// stepArm64TCGFastPath disables ARMv9 SVE/SME/LPA2 on vmapple-arm64 VMs unless
+// the user explicitly configured a custom `-cpu` flag, eliminating 2048-bit
+// vector state zeroing overhead under QEMU MTTCG.
+func stepArm64TCGFastPath(p plugin.BeforeStartPayload, in *plugin.StartIntent) {
+	if !p.IsArm64 || reims.HasCustomCPUArg(p.ExtraArgs) {
+		in.ClearKeys = append(in.ClearKeys, keyArm64TCGCPU)
+		return
+	}
+	in.Args = append(in.Args, plugin.ArgFragment{
+		PluginID: IDCore,
+		Key:      keyArm64TCGCPU,
+		Tokens:   []string{"-cpu", reims.Arm64TCGFastCPUValue},
+		Builtin:  true,
+		Priority: 88,
 	})
 }

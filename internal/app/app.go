@@ -1232,6 +1232,7 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 func stripLegacyManagedExtraArgs(extraArgs string) string {
 	s := reims.StripGuestToolsArgs(extraArgs)
 	s = reims.StripOfflineHelperArgs(s)
+	s = reims.StripArm64TCGCPUArgs(s)
 	s = qmp.StripLegacyWin10RebootArgs(s)
 	return strings.TrimSpace(s)
 }

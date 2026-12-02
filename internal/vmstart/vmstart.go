@@ -167,6 +167,7 @@ func waitForCommitMemory(
 // to match what was written through `reims-ctl set`.
 func (p *Prep) Prepare(ctx context.Context, name string, rep host.Report, cur *reims.VMDetail) {
 	if cur != nil && cur.IsArm64() {
+		p.applyArm64TCGFastPath(ctx, name, cur)
 		return
 	}
 	p.syncOfflineHelper(ctx, name, cur)
@@ -175,6 +176,18 @@ func (p *Prep) Prepare(ctx context.Context, name string, rep host.Report, cur *r
 	if !p.SkipWHPXFallback {
 		p.applyProbedWHPXCompat(ctx, name, rep, cur)
 	}
+}
+
+func (p *Prep) applyArm64TCGFastPath(ctx context.Context, name string, cur *reims.VMDetail) {
+	merged := reims.MergeArm64TCGCPUArgs(cur.ExtraArgs)
+	if merged == cur.ExtraArgs {
+		return
+	}
+	if err := p.setExtraArgs(ctx, name, merged); err != nil {
+		p.log("Warning: could not apply ARM64 TCG CPU fast-path: " + err.Error())
+		return
+	}
+	cur.ExtraArgs = merged
 }
 
 func (p *Prep) setExtraArgs(ctx context.Context, name, args string) error {
@@ -322,6 +335,8 @@ func (p *Prep) patchGuestLang(ctx context.Context, vmDir, lang string) error {
 // PinQEMU sets a running VM's QEMU process affinity per host.SelectSafeAffinity
 // and returns the line to log about it.
 func PinQEMU(loc i18n.Locale, rep host.Report, pid, vcpus int) string {
+	_ = host.DisableProcessPowerThrottling(uint32(pid))
+	_ = host.SetProcessAboveNormalPriority(uint32(pid), true)
 	plan := host.SelectSafeAffinity(rep, vcpus)
 	zh := loc == i18n.ZhCN
 	if plan.Mode == "all" {

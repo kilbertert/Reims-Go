@@ -128,6 +128,80 @@ func MergeKernelIrqchipOffArgs(existing string) string {
 	return trimmed + " " + flag
 }
 
+// Arm64TCGFastCPUValue disables ARMv9 SVE/SME/LPA2 extensions that real Apple
+// Silicon lacks so QEMU MTTCG avoids zeroing 2048-bit Z registers on every FP
+// and 128-bit NEON operation, while keeping fast impdef PAuth active for arm64e.
+const Arm64TCGFastCPUValue = "max,sme=off,sve=off,lpa2=off"
+
+// HasCustomCPUArg reports whether extra-args contains a user-supplied `-cpu`
+// flag distinct from the reims-go managed Arm64TCGFastCPUValue.
+func HasCustomCPUArg(extraArgs string) bool {
+	tokens := splitShellTokens(extraArgs)
+	for i := 0; i < len(tokens); i++ {
+		tok := strings.Trim(tokens[i], `"'`)
+		low := strings.ToLower(tok)
+		if low == "-cpu" {
+			if i+1 >= len(tokens) {
+				return true
+			}
+			val := strings.Trim(tokens[i+1], `"'`)
+			if !strings.EqualFold(val, Arm64TCGFastCPUValue) {
+				return true
+			}
+			i++
+			continue
+		}
+		if strings.HasPrefix(low, "-cpu=") {
+			val := strings.TrimPrefix(tok, tok[:5])
+			if !strings.EqualFold(val, Arm64TCGFastCPUValue) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// StripArm64TCGCPUArgs removes the reims-go managed `-cpu max,sme=off,sve=off,lpa2=off`
+// pair from existing QEMU extra-args while leaving custom user `-cpu` flags intact.
+func StripArm64TCGCPUArgs(existing string) string {
+	tokens := splitShellTokens(existing)
+	cleaned := make([]string, 0, len(tokens))
+	for i := 0; i < len(tokens); i++ {
+		tok := strings.Trim(tokens[i], `"'`)
+		low := strings.ToLower(tok)
+		if low == "-cpu" && i+1 < len(tokens) {
+			val := strings.Trim(tokens[i+1], `"'`)
+			if strings.EqualFold(val, Arm64TCGFastCPUValue) {
+				i++
+				continue
+			}
+		}
+		if strings.HasPrefix(low, "-cpu=") {
+			val := strings.TrimPrefix(tok, tok[:5])
+			if strings.EqualFold(val, Arm64TCGFastCPUValue) {
+				continue
+			}
+		}
+		cleaned = append(cleaned, tokens[i])
+	}
+	return strings.Join(cleaned, " ")
+}
+
+// MergeArm64TCGCPUArgs idempotently appends `-cpu max,sme=off,sve=off,lpa2=off`
+// unless the user already configured a custom `-cpu` flag.
+func MergeArm64TCGCPUArgs(existing string) string {
+	trimmed := strings.TrimSpace(existing)
+	if HasCustomCPUArg(trimmed) {
+		return trimmed
+	}
+	base := StripArm64TCGCPUArgs(trimmed)
+	flag := "-cpu " + Arm64TCGFastCPUValue
+	if base == "" {
+		return flag
+	}
+	return base + " " + flag
+}
+
 type captureWriter struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

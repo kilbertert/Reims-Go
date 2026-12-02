@@ -39,6 +39,10 @@ func DisableProcessPowerThrottling(pid uint32) error {
 	return fmt.Errorf("process power throttling control is only supported on Windows (current OS: %s)", runtime.GOOS)
 }
 
+func SetProcessAboveNormalPriority(pid uint32, aboveNormal bool) error {
+	return fmt.Errorf("process priority control is only supported on Windows (current OS: %s)", runtime.GOOS)
+}
+
 func EnableWHPXElevated() error {
 	return fmt.Errorf("WHPX elevation is only supported on Windows (current OS: %s)", runtime.GOOS)
 }

@@ -205,8 +205,24 @@ foreach ($targetName in $byTarget.Keys) {
         Write-Utf8 (Join-Path $verifyDir '.gitattributes') '* text eol=lf`n'
         $tar = Join-Path $TempRoot ("patch-verify-" + [guid]::NewGuid() + '.tar')
         Invoke-Native 'git' @('-C', $repo, 'archive', '--format=tar', '-o', $tar, $headRev)
-        Invoke-Native 'tar.exe' @('-xf', $tar, '-C', $verifyDir)
+        & tar.exe -xf $tar -C $verifyDir 2>$null
+        $tarRc = $LASTEXITCODE
         Remove-Item -LiteralPath $tar -Force
+        if ($tarRc -ne 0) {
+            # Non-Developer-Mode Windows cannot create symlinks from git archive via bsdtar;
+            # fall back to git checkout with core.symlinks=false.
+            Get-ChildItem -LiteralPath $verifyDir -Force | Where-Object { $_.Name -notin @('.git', '.gitattributes') } | Remove-Item -Recurse -Force
+            Invoke-Native 'git' @('-C', $verifyDir, 'config', 'core.symlinks', 'false')
+            $tmpClone = Join-Path $TempRoot ("patch-clone-" + [guid]::NewGuid())
+            try {
+                Invoke-Native 'git' @('-c', 'core.symlinks=false', '-c', 'core.autocrlf=false', 'clone', '-q', '--no-checkout', '--shared', $repo, $tmpClone)
+                Invoke-Native 'git' @('-C', $tmpClone, '-c', 'core.symlinks=false', '-c', 'core.autocrlf=false', 'checkout', '-q', $headRev)
+                Remove-Item -Recurse -Force -LiteralPath (Join-Path $tmpClone '.git')
+                Get-ChildItem -LiteralPath $tmpClone -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $verifyDir -Recurse -Force }
+            } finally {
+                if (Test-Path -LiteralPath $tmpClone) { Remove-Item -Recurse -Force -LiteralPath $tmpClone }
+            }
+        }
         # bsdtar expands the upstream LF bytes, but Windows text tools used
         # during extraction must not decide the comparison's line endings.
         foreach ($file in Get-ChildItem -LiteralPath $verifyDir -Recurse -File) {
@@ -348,8 +364,15 @@ function Export-GitTree([string]$repo, [string]$rev, [string]$dest) {
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
     $tar = Join-Path $TempRoot ("git-export-" + [guid]::NewGuid() + '.tar')
     Invoke-Native 'git' @('-C', $repo, 'archive', '--format=tar', '-o', $tar, $rev)
-    Invoke-Native 'tar.exe' @('-xf', $tar, '-C', $dest)
+    & tar.exe -xf $tar -C $dest 2>$null
+    $tarRc = $LASTEXITCODE
     Remove-Item -LiteralPath $tar -Force
+    if ($tarRc -ne 0) {
+        Remove-Item -Recurse -Force -LiteralPath $dest
+        Invoke-Native 'git' @('-c', 'core.symlinks=false', '-c', 'core.autocrlf=false', 'clone', '-q', '--no-checkout', '--shared', $repo, $dest)
+        Invoke-Native 'git' @('-C', $dest, '-c', 'core.symlinks=false', '-c', 'core.autocrlf=false', 'checkout', '-q', $rev)
+        Remove-Item -Recurse -Force -LiteralPath (Join-Path $dest '.git')
+    }
 }
 Export-GitTree $ReimsRepo $fullCommit (Join-Path $srcDir "reims-vgpu-$commit")
 Export-GitTree $qemuRepo $qemuCommit (Join-Path $srcDir "reims-vgpu-$commit\vendor\qemu")

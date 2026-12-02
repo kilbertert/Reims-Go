@@ -255,6 +255,7 @@ func ApplyVMAffinity(loc i18n.Locale, rep host.Report, vmDir string, globalAutoP
 			ecoDisabled = true
 		}
 	}
+	_ = host.SetProcessAboveNormalPriority(uint32(pid), res.DisableEcoQoS)
 
 	var ecoSuffix string
 	if ecoDisabled {

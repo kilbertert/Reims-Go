@@ -141,7 +141,7 @@ export const VMPage: React.FC<Props> = ({
   // Polled here rather than in App so each tick re-renders only this page.
   const stats = useVMStats(name, running)
 
-  // Screen thumbnail (thumbnail_flow.go): a fresh frame every 15 s while the VM
+  // Screen thumbnail (thumbnail_flow.go): a fresh frame every 30 s while the VM
   // runs, otherwise the last frame saved. Skipped while this window is hidden;
   // the backend also skips it while the VM's own window is in front.
   const [thumb, setThumb] = useState<VMThumbnail | null>(null)
@@ -153,7 +153,7 @@ export const VMPage: React.FC<Props> = ({
       api.GetVMThumbnail(name).then((t) => { if (live && t?.data_url) setThumb(t) }).catch(() => {})
     }
     pull()
-    const timer = running ? window.setInterval(pull, 15000) : undefined
+    const timer = running ? window.setInterval(pull, 30000) : undefined
     return () => { live = false; if (timer) window.clearInterval(timer) }
   }, [name, running])
 

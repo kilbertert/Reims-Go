@@ -217,3 +217,32 @@ func TestDiskImportAndCoWArgs(t *testing.T) {
 		t.Fatalf("BuildCoWOverlayArgs = %q", cow)
 	}
 }
+
+func TestArm64TCGCPUFastPathArgs(t *testing.T) {
+	want := "-cpu " + Arm64TCGFastCPUValue
+	if got := MergeArm64TCGCPUArgs(""); got != want {
+		t.Fatalf("MergeArm64TCGCPUArgs(empty) = %q, want %q", got, want)
+	}
+	// Idempotent when managed flag already present.
+	if got := MergeArm64TCGCPUArgs(want); got != want {
+		t.Fatalf("MergeArm64TCGCPUArgs(managed) = %q, want %q", got, want)
+	}
+	if HasCustomCPUArg(want) {
+		t.Fatalf("HasCustomCPUArg must be false for managed flag %q", want)
+	}
+	// Respects user custom -cpu flag without duplicating.
+	custom := "-cpu cortex-a76 -d guest_errors"
+	if !HasCustomCPUArg(custom) {
+		t.Fatalf("HasCustomCPUArg must be true for %q", custom)
+	}
+	if got := MergeArm64TCGCPUArgs(custom); got != custom {
+		t.Fatalf("MergeArm64TCGCPUArgs(custom) = %q, want %q", got, custom)
+	}
+	// Strip removes only managed -cpu flag, preserving custom -cpu and other args.
+	if got := StripArm64TCGCPUArgs("-d guest_errors " + want); got != "-d guest_errors" {
+		t.Fatalf("StripArm64TCGCPUArgs = %q", got)
+	}
+	if got := StripArm64TCGCPUArgs(custom); got != custom {
+		t.Fatalf("StripArm64TCGCPUArgs stripped custom -cpu: %q", got)
+	}
+}

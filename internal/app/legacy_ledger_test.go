@@ -73,6 +73,11 @@ func TestStripLegacyPreservesUserNoReboot(t *testing.T) {
 	if got != "-cpu host -no-reboot" {
 		t.Fatalf("user -no-reboot was stripped unexpectedly: %q", got)
 	}
+	// Managed ARM64 TCG -cpu flag written by CLI is stripped before GUI ledger reconciliation.
+	cliArm := reims.MergeArm64TCGCPUArgs("-d guest_errors")
+	if got := stripLegacyManagedExtraArgs(cliArm); got != "-d guest_errors" {
+		t.Fatalf("managed ARM64 TCG -cpu was not stripped: %q", got)
+	}
 }
 
 // A VM started before the builtins were merged has kernel-irqchip=off owned

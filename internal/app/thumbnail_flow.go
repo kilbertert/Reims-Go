@@ -29,14 +29,21 @@ type VMThumbnail struct {
 	Live       bool   `json:"live"`        // captured just now from the running VM
 }
 
-const thumbWidth = 640
+const (
+	thumbWidth              = 640
+	minThumbCaptureInterval = 30 * time.Second
+)
 
-// thumbLocks keeps one capture per VM in flight: QMP serves a single client
-// and the page polls on a timer.
+// thumbLocks keeps one capture per VM in flight and rate-limits QMP screendump
+// calls so repeated UI refreshes do not stall QEMU's main loop (BQL).
 var thumbLocks = struct {
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
-}{locks: make(map[string]*sync.Mutex)}
+	mu     sync.Mutex
+	locks  map[string]*sync.Mutex
+	lastAt map[string]time.Time
+}{
+	locks:  make(map[string]*sync.Mutex),
+	lastAt: make(map[string]time.Time),
+}
 
 func (a *App) thumbPath(name string) string {
 	a.mu.Lock()
@@ -65,6 +72,7 @@ func releaseVMThumbnail(name string) {
 	if thumbLocks.locks[name] == mu {
 		delete(thumbLocks.locks, name)
 	}
+	delete(thumbLocks.lastAt, name)
 	thumbLocks.mu.Unlock()
 	mu.Unlock()
 }
@@ -76,7 +84,18 @@ func (a *App) GetVMThumbnail(name string) (VMThumbnail, error) {
 	mu := vmThumbLock(name)
 	if mu.TryLock() {
 		defer mu.Unlock()
+		thumbLocks.mu.Lock()
+		last := thumbLocks.lastAt[name]
+		thumbLocks.mu.Unlock()
+		if !last.IsZero() && time.Since(last) < minThumbCaptureInterval {
+			if cached := readThumb(path, true); cached.DataURL != "" {
+				return cached, nil
+			}
+		}
 		if t, ok := a.captureThumb(name, path); ok {
+			thumbLocks.mu.Lock()
+			thumbLocks.lastAt[name] = time.Now()
+			thumbLocks.mu.Unlock()
 			return t, nil
 		}
 	}

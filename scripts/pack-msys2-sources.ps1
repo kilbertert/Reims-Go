@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Pack the sources of the copyleft MSYS2 packages whose DLLs a runtime bundles,
     as a separate release asset.
@@ -29,7 +29,7 @@ param(
     [string]$Msys2     = 'D:\DevTools\msys64',
     [string]$CacheDir  = 'D:\Data\reims-go\releases\msys2-sources-cache',
     [string]$TempRoot  = 'D:\Build\Temp',
-    [string]$Mirror    = 'https://repo.msys2.org/mingw/sources'
+    [string]$Mirror    = $(if ($env:REIMS_MSYS2_SOURCE_MIRROR) { $env:REIMS_MSYS2_SOURCE_MIRROR } else { 'https://repo.msys2.org/mingw/sources' })
 )
 
 $ErrorActionPreference = 'Stop'
