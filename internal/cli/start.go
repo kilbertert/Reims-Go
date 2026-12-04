@@ -48,7 +48,7 @@ func startVM(ctx context.Context, cfg *config.Config, prep *vmstart.Prep, name s
 	if err := prep.CheckWHPXForVM(rep, d.IsArm64()); err != nil {
 		return err
 	}
-	if err := prep.CheckMemory(d.Memory, rep); err != nil {
+	if err := prep.CheckMemoryForVM(d.Memory, rep, d.IsArm64()); err != nil {
 		return err
 	}
 	if viaWindow && windowHandoffWorks {
@@ -80,7 +80,7 @@ func startVM(ctx context.Context, cfg *config.Config, prep *vmstart.Prep, name s
 			if vmDir == "" {
 				vmDir = d.Directory
 			}
-			if line, _ := vmstart.ApplyVMAffinity(cfg.Locale, rep, vmDir, cfg.AutoPinPCores, *vm.PID, d.CPUs, false); line != "" {
+			if line, _ := vmstart.ApplyVMAffinityForVM(cfg.Locale, rep, vmDir, cfg.AutoPinPCores, *vm.PID, d.CPUs, d.IsArm64(), false); line != "" {
 				fmt.Fprintln(os.Stderr, line)
 			}
 		}

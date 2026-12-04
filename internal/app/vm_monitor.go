@@ -83,14 +83,14 @@ func (a *App) startVMMonitor(name string, detail reims.VMDetail, startAt time.Ti
 
 		serialPath := filepath.Join(detail.Directory, "logs", "serial.log")
 		qemuPath := filepath.Join(detail.Directory, "logs", "qemu.log")
-		diskPath := filepath.Join(detail.Directory, "disk.qcow2")
+		diskPath := resolveVMDiskPath(detail)
 
 		// Only read logs belonging to this boot (ignore files last touched before StartVM).
 		serial := logTail{offset: initialLogOffset(serialPath, startAt)}
 		qemu := logTail{offset: initialLogOffset(qemuPath, startAt)}
 		seenEvents := map[string]bool{}
 
-		lastDiskSize := fileSizeBytes(diskPath)
+		lastDiskSize := diskActualBytes(diskPath)
 		var lastCPU time.Duration
 		var hasLastCPU bool
 		lastSampleAt := time.Now()
@@ -143,7 +143,7 @@ func (a *App) startVMMonitor(name string, detail reims.VMDetail, startAt time.Ti
 				}
 				lastSampleAt = now
 
-				diskNow := fileSizeBytes(diskPath)
+				diskNow := diskActualBytes(diskPath)
 				diskDelta := diskNow - lastDiskSize
 				if diskDelta < 0 {
 					diskDelta = 0
@@ -281,6 +281,16 @@ func parseSerialMilestone(loc i18n.Locale, line string) (key, msg string) {
 			return "serial:xnu", "[引导] OpenCore 已交接 macOS 内核（XNU 正在加载系统与驱动）"
 		}
 		return "serial:xnu", "[boot] OpenCore handed off to macOS kernel (XNU loading)"
+	case strings.Contains(line, "ambrosia: Ambrosia"):
+		if loc == i18n.ZhCN {
+			return "serial:ambrosia", "[引导] Ambrosia 固件已启动，正在初始化早期控制台与内核扩展"
+		}
+		return "serial:ambrosia", "[boot] Ambrosia firmware started, staging early console and kexts"
+	case strings.Contains(line, "ambrosia: entering the kernel"):
+		if loc == i18n.ZhCN {
+			return "serial:xnu-arm64", "[引导] Ambrosia 已交接 ARM64 macOS 内核（TCG 跨架构编译执行中，进入桌面约需 2–4 分钟）"
+		}
+		return "serial:xnu-arm64", "[boot] Ambrosia handed off to ARM64 macOS kernel (TCG cross-arch JIT running; desktop takes ~2-4 min)"
 	default:
 		return "", ""
 	}
@@ -312,6 +322,12 @@ func parseQemuMilestone(loc i18n.Locale, line string) (key, msg string) {
 			return "qemu:reset", "[图形] vGPU 设备已重置"
 		}
 		return "qemu:reset", "[gpu] vGPU device reset"
+	}
+	if strings.Contains(line, "the display shows IOSurface") {
+		if loc == i18n.ZhCN {
+			return "qemu:iosurface", "[图形] WindowServer 已接管显示并输出首个 Metal 桌面帧"
+		}
+		return "qemu:iosurface", "[gpu] WindowServer presented first Metal desktop frame"
 	}
 	if strings.Contains(line, "the control completion ring is full") {
 		if loc == i18n.ZhCN {
@@ -354,6 +370,16 @@ func formatBootHeartbeat(loc i18n.Locale, elapsed time.Duration, diskBytes, disk
 	return fmt.Sprintf("[state] Running (%s) · disk %s%s", dur, diskStr, deltaStr)
 }
 
+func diskActualBytes(path string) int64 {
+	if path == "" {
+		return 0
+	}
+	if du, err := host.InspectDiskUsage(path); err == nil {
+		return int64(du.ActualBytes)
+	}
+	return fileSizeBytes(path)
+}
+
 func fileSizeBytes(path string) int64 {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -371,6 +397,21 @@ func (a *App) emitStartSummary(name string, detail reims.VMDetail, rep host.Repo
 	if rtCommit == "" {
 		rtCommit = "auto"
 	}
+	pinStr := vmstart.AffinitySummaryForVM(loc, rep, detail.Directory, pinPCores, detail.CPUs, detail.IsArm64())
+	diskCtrl := strings.ToUpper(detail.DiskController)
+	if detail.IsArm64() {
+		if diskCtrl == "" || diskCtrl == "AHCI" {
+			diskCtrl = "VIRTIO"
+		}
+		if loc == i18n.ZhCN {
+			a.emitLog(name, fmt.Sprintf("[启动] 运行时 %s · %d 核 / %s（可用提交内存 %.1f GB）· 图形 %s · 磁盘 %s · 加速 TCG · 核心映射=%s",
+				rtCommit, detail.CPUs, detail.Memory, rep.CommitAvailGB, detail.Graphics, diskCtrl, pinStr))
+			return
+		}
+		a.emitLog(name, fmt.Sprintf("[start] runtime %s · %d vCPU / %s (commit free %.1f GB) · graphics %s · disk %s · accel=TCG · affinity=%s",
+			rtCommit, detail.CPUs, detail.Memory, rep.CommitAvailGB, detail.Graphics, diskCtrl, pinStr))
+		return
+	}
 	irqMode := "default"
 	lowExtra := strings.ToLower(detail.ExtraArgs)
 	switch {
@@ -379,14 +420,13 @@ func (a *App) emitStartSummary(name string, detail reims.VMDetail, rep host.Repo
 	case strings.Contains(lowExtra, "kernel-irqchip=on"):
 		irqMode = "on"
 	}
-	pinStr := vmstart.AffinitySummary(loc, rep, detail.Directory, pinPCores, detail.CPUs)
 	if loc == i18n.ZhCN {
 		coldStr := "关闭"
 		if qmpAddr != "" {
 			coldStr = "开启"
 		}
 		a.emitLog(name, fmt.Sprintf("[启动] 运行时 %s · %d 核 / %s（可用提交内存 %.1f GB）· 图形 %s · 磁盘 %s · irqchip=%s · 核心映射=%s · Win10冷重启=%s",
-			rtCommit, detail.CPUs, detail.Memory, rep.CommitAvailGB, detail.Graphics, strings.ToUpper(detail.DiskController), irqMode, pinStr, coldStr))
+			rtCommit, detail.CPUs, detail.Memory, rep.CommitAvailGB, detail.Graphics, diskCtrl, irqMode, pinStr, coldStr))
 		return
 	}
 	coldStr := "off"
@@ -394,5 +434,5 @@ func (a *App) emitStartSummary(name string, detail reims.VMDetail, rep host.Repo
 		coldStr = "on"
 	}
 	a.emitLog(name, fmt.Sprintf("[start] runtime %s · %d vCPU / %s (commit free %.1f GB) · graphics %s · disk %s · irqchip=%s · affinity=%s · Win10-cold-reboot=%s",
-		rtCommit, detail.CPUs, detail.Memory, rep.CommitAvailGB, detail.Graphics, strings.ToUpper(detail.DiskController), irqMode, pinStr, coldStr))
+		rtCommit, detail.CPUs, detail.Memory, rep.CommitAvailGB, detail.Graphics, diskCtrl, irqMode, pinStr, coldStr))
 }

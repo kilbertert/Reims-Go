@@ -155,11 +155,19 @@ type ResolvedAffinity struct {
 	DisableEcoQoS bool
 	AutoSkipped   bool
 	PThreads      int
+	PCores        int
+	IsArm64       bool
 }
 
-// ResolveVMAffinity computes the effective host CPU mask for a VM given its
-// saved config, global auto-pin setting, current host report, and vCPU count.
+// ResolveVMAffinity computes the effective host CPU mask for an x86-64 WHPX VM.
 func ResolveVMAffinity(cfg VMAffinityConfig, globalAutoPin bool, rep host.Report, vcpus int) ResolvedAffinity {
+	return ResolveVMAffinityForVM(cfg, globalAutoPin, rep, vcpus, false)
+}
+
+// ResolveVMAffinityForVM computes the effective host CPU mask for a VM given
+// its saved config, global auto-pin setting, current host report, vCPU count,
+// and whether it runs ARM64 MTTCG (which requires dedicated physical P-cores).
+func ResolveVMAffinityForVM(cfg VMAffinityConfig, globalAutoPin bool, rep host.Report, vcpus int, isArm64 bool) ResolvedAffinity {
 	limit := rep.LogicalCPUs
 	if limit <= 0 {
 		limit = len(rep.CPUTopology)
@@ -174,6 +182,14 @@ func ResolveVMAffinity(cfg VMAffinityConfig, globalAutoPin bool, rep host.Report
 	allCPUs := host.MaskToCPUs(allMask, limit)
 
 	mode := NormalizeAffinityMode(cfg.Mode)
+	pThreads := len(rep.PCoreLogicalCPUs)
+	if pThreads == 0 {
+		pThreads = rep.PCoreCount
+	}
+	pCores := rep.PCoreCount
+	if pCores <= 0 {
+		pCores = pThreads
+	}
 	res := ResolvedAffinity{
 		ConfigMode:    mode,
 		EffectiveMode: AffinityAll,
@@ -181,10 +197,9 @@ func ResolveVMAffinity(cfg VMAffinityConfig, globalAutoPin bool, rep host.Report
 		MaskHex:       fmt.Sprintf("0x%X", allMask),
 		CPUs:          allCPUs,
 		DisableEcoQoS: cfg.ShouldDisableEcoQoS(),
-		PThreads:      len(rep.PCoreLogicalCPUs),
-	}
-	if res.PThreads == 0 {
-		res.PThreads = rep.PCoreCount
+		PThreads:      pThreads,
+		PCores:        pCores,
+		IsArm64:       isArm64,
 	}
 
 	applyMask := func(eff AffinityMode, mask uint64) ResolvedAffinity {
@@ -226,8 +241,11 @@ func ResolveVMAffinity(cfg VMAffinityConfig, globalAutoPin bool, rep host.Report
 		if !globalAutoPin || !rep.HasHybridCores || rep.PCoreMask == 0 {
 			return res
 		}
-		plan := host.SelectSafeAffinity(rep, vcpus)
+		plan := host.SelectSafeAffinityForVM(rep, vcpus, isArm64)
 		res.PThreads = plan.PThreads
+		if plan.PCores > 0 {
+			res.PCores = plan.PCores
+		}
 		switch plan.Mode {
 		case "pcores":
 			return applyMask(AffinityPCores, plan.Mask)
@@ -241,12 +259,17 @@ func ResolveVMAffinity(cfg VMAffinityConfig, globalAutoPin bool, rep host.Report
 }
 
 // ApplyVMAffinity applies the VM's persisted CPU affinity mask and EcoQoS
-// setting to a running QEMU PID. When forceApplyAll is true (e.g. a live user
-// edit switching back to "all"), SetProcessAffinityMask is called even for the
-// all-CPUs mask to clear any previous restriction.
+// setting to a running x86-64 QEMU PID.
 func ApplyVMAffinity(loc i18n.Locale, rep host.Report, vmDir string, globalAutoPin bool, pid, vcpus int, forceApplyAll bool) (string, error) {
+	return ApplyVMAffinityForVM(loc, rep, vmDir, globalAutoPin, pid, vcpus, false, forceApplyAll)
+}
+
+// ApplyVMAffinityForVM applies the VM's persisted CPU affinity mask and EcoQoS
+// setting to a running QEMU PID, taking ARM64 MTTCG physical P-core headroom
+// into account when isArm64 is true.
+func ApplyVMAffinityForVM(loc i18n.Locale, rep host.Report, vmDir string, globalAutoPin bool, pid, vcpus int, isArm64, forceApplyAll bool) (string, error) {
 	cfg := ReadVMAffinity(vmDir)
-	res := ResolveVMAffinity(cfg, globalAutoPin, rep, vcpus)
+	res := ResolveVMAffinityForVM(cfg, globalAutoPin, rep, vcpus, isArm64)
 	zh := loc == i18n.ZhCN
 
 	ecoDisabled := false
@@ -307,6 +330,12 @@ func ApplyVMAffinity(loc i18n.Locale, rep host.Report, vmDir string, globalAutoP
 	}
 
 	if res.AutoSkipped {
+		if res.IsArm64 {
+			if zh {
+				return fmt.Sprintf("[CPU] 跳过自动绑核：ARM64 TCG 配置了 %d vCPU，超过独立物理 P 核安全上限（P 核仅 %d 个物理核心），使用全部核心%s", vcpus, res.PCores, ecoSuffix), nil
+			}
+			return fmt.Sprintf("[CPU] Skipped auto pinning: ARM64 TCG VM has %d vCPUs, exceeding physical P-core headroom (only %d physical P-cores); using all CPUs%s", vcpus, res.PCores, ecoSuffix), nil
+		}
 		if zh {
 			return fmt.Sprintf("[CPU] 跳过自动绑核：虚拟机配置了 %d vCPU，超过可用安全绑定上限（P 核仅 %d 线程），使用全部核心%s", vcpus, res.PThreads, ecoSuffix), nil
 		}
@@ -321,10 +350,15 @@ func ApplyVMAffinity(loc i18n.Locale, rep host.Report, vmDir string, globalAutoP
 	return "", nil
 }
 
-// AffinitySummary formats a concise summary for startup logs.
+// AffinitySummary formats a concise summary for x86-64 startup logs.
 func AffinitySummary(loc i18n.Locale, rep host.Report, vmDir string, globalAutoPin bool, vcpus int) string {
+	return AffinitySummaryForVM(loc, rep, vmDir, globalAutoPin, vcpus, false)
+}
+
+// AffinitySummaryForVM formats a concise summary for startup logs.
+func AffinitySummaryForVM(loc i18n.Locale, rep host.Report, vmDir string, globalAutoPin bool, vcpus int, isArm64 bool) string {
 	cfg := ReadVMAffinity(vmDir)
-	res := ResolveVMAffinity(cfg, globalAutoPin, rep, vcpus)
+	res := ResolveVMAffinityForVM(cfg, globalAutoPin, rep, vcpus, isArm64)
 	zh := loc == i18n.ZhCN
 	switch res.EffectiveMode {
 	case AffinityPCores:
@@ -344,6 +378,12 @@ func AffinitySummary(loc i18n.Locale, rep host.Report, vmDir string, globalAutoP
 		return fmt.Sprintf("custom(%dT,%s)", len(res.CPUs), res.MaskHex)
 	default:
 		if res.AutoSkipped {
+			if res.IsArm64 {
+				if zh {
+					return fmt.Sprintf("自动跳过(%d核≥%d物理P核)", vcpus, res.PCores)
+				}
+				return fmt.Sprintf("skipped(%dvCPU>=%dP)", vcpus, res.PCores)
+			}
 			if zh {
 				return fmt.Sprintf("自动跳过(%d核≥%dP线程)", vcpus, res.PThreads)
 			}

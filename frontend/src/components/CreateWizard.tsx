@@ -13,7 +13,9 @@ import {
   gpuOptionValue,
   guestLangLabel,
   memorySafeLimitGB,
+  maxArm64CPUs,
   parseMemoryGB,
+  recommendedArm64CPUs,
   recommendedCPUs,
   hidpiLooksLike,
   hostDisplayAdvice,
@@ -216,12 +218,14 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, activeRuntimeSuppo
   const switchArch = (nextArch: 'x86_64' | 'arm64') => {
     if (nextArch === (opts.arch ?? 'x86_64')) return
     const x86Rec = recommendedCPUs(host)
-    const armRec = Math.min(4, x86Rec)
+    const armRec = recommendedArm64CPUs(host)
+    const armMax = maxArm64CPUs(host)
     if (nextArch === 'arm64') {
+      const nextCPUs = (opts.cpus === x86Rec || (opts.cpus ?? 0) > armMax) ? armRec : opts.cpus
       set({
         arch: 'arm64',
         name: opts.name === 'macos-tahoe' ? 'macos-27' : opts.name,
-        cpus: opts.cpus === x86Rec ? armRec : opts.cpus,
+        cpus: nextCPUs,
         source_mode: 'ipsw',
         offline: false,
         macos: '',
@@ -285,9 +289,11 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, activeRuntimeSuppo
   const selectedGPU = findGPU(host, opts.gpu)
   const selectedGPUHint = gpuCompatHint(locale, selectedGPU)
   const threads = Math.max(host.logical_cpus || 0, 1)
-  const cpuRec = isArm64 ? Math.min(4, recommendedCPUs(host)) : recommendedCPUs(host)
-  const memRec = recommendedMemoryGB(host)
-  const memSafe = memorySafeLimitGB(host)
+  const arm64Max = maxArm64CPUs(host)
+  const cpuRec = isArm64 ? recommendedArm64CPUs(host) : recommendedCPUs(host)
+  const cpuMax = isArm64 ? arm64Max : threads
+  const memRec = recommendedMemoryGB(host, isArm64)
+  const memSafe = memorySafeLimitGB(host, isArm64)
   const memMax = Math.max(Math.floor((host.total_ram_gb || 16) * 0.85), memRec, 4)
   const memGB = Math.round(parseMemoryGB(opts.memory) ?? memRec)
   const steps: I18nKey[] = ['step1', 'step2', 'step3', 'step4', 'step5']
@@ -532,20 +538,27 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, activeRuntimeSuppo
           <SetGroup>
             <SetRow
               title={tr('vcpus')}
-              desc={(opts.cpus ?? 0) > threads - 2 && threads > 2
-                ? <span className="warn-text">{tr('cpuOverHint')}</span>
-                : tr('cpuRecHint', { rec: cpuRec, n: threads })}
+              desc={isArm64
+                ? ((opts.cpus ?? 0) > cpuRec
+                  ? <span className="warn-text">{tr('cpuArm64OverHint', { rec: cpuRec, max: arm64Max })}</span>
+                  : tr('cpuArm64RecHint', { rec: cpuRec, max: arm64Max }))
+                : ((opts.cpus ?? 0) > threads - 2 && threads > 2
+                  ? <span className="warn-text">{tr('cpuOverHint')}</span>
+                  : tr('cpuRecHint', { rec: cpuRec, n: threads }))}
               block={
                 <RangeField
                   label={tr('vcpus')}
                   value={opts.cpus ?? cpuRec}
                   min={1}
-                  max={threads}
+                  max={cpuMax}
                   unit={tr('coresUnit')}
                   onChange={(cpus) => set({ cpus })}
                   recommend={[Math.min(4, cpuRec), cpuRec]}
-                  warnFrom={threads > 2 ? threads - 1 : undefined}
-                  marks={[1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64].concat(threads).map((n) => ({ value: n, label: String(n) }))}
+                  warnFrom={isArm64 ? cpuRec + 1 : (threads > 2 ? threads - 1 : undefined)}
+                  marks={(isArm64
+                    ? Array.from(new Set([1, 2, 4, arm64Max].filter((n) => n >= 1 && n <= cpuMax))).sort((a, b) => a - b)
+                    : [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64].concat(threads)
+                  ).map((n) => ({ value: n, label: String(n) }))}
                 />
               }
             />

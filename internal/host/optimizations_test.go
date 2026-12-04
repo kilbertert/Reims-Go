@@ -139,3 +139,43 @@ func TestSelectSafeAffinityThreeTierArrowLake(t *testing.T) {
 		t.Fatalf("14 vCPU: got %+v, want all", p)
 	}
 }
+
+func TestCanSafelyPinPCoresForArm64MTTCG(t *testing.T) {
+	// Alder Lake i7-12700H: 6 physical P-cores (12 HT threads) + 8 E-cores = 20 threads.
+	alderLake := Report{
+		LogicalCPUs:      20,
+		HasHybridCores:   true,
+		PCoreCount:       6,
+		ECoreCount:       8,
+		PCoreMask:        0xFFF,
+		PCoreMaskHex:     "0xFFF",
+		PCoreLogicalCPUs: []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11},
+	}
+
+	// x86-64 WHPX allows 8 vCPUs on 12 P-core threads.
+	if ok, threads := CanSafelyPinPCoresForVM(alderLake, 8, false); !ok || threads != 12 {
+		t.Fatalf("x86-64 8 vCPU: got (%v, %d), want (true, 12)", ok, threads)
+	}
+	// ARM64 MTTCG checks physical P-cores (6): 4 and 5 pin cleanly, 6 and 8 skip P-core pinning.
+	if ok, cores := CanSafelyPinPCoresForVM(alderLake, 4, true); !ok || cores != 6 {
+		t.Fatalf("arm64 4 vCPU: got (%v, %d), want (true, 6)", ok, cores)
+	}
+	if ok, cores := CanSafelyPinPCoresForVM(alderLake, 5, true); !ok || cores != 6 {
+		t.Fatalf("arm64 5 vCPU: got (%v, %d), want (true, 6)", ok, cores)
+	}
+	if ok, cores := CanSafelyPinPCoresForVM(alderLake, 6, true); ok || cores != 6 {
+		t.Fatalf("arm64 6 vCPU: got (%v, %d), want (false, 6)", ok, cores)
+	}
+	if p := SelectSafeAffinityForVM(alderLake, 8, true); p.Mode != "all" || p.PCores != 6 {
+		t.Fatalf("arm64 8 vCPU plan: got %+v, want mode=all PCores=6", p)
+	}
+	if got := MaxArm64TCGCPUs(alderLake); got != 5 {
+		t.Fatalf("MaxArm64TCGCPUs(6P+8E) = %d, want 5", got)
+	}
+	if got := MaxArm64TCGCPUs(Report{LogicalCPUs: 16, HasHybridCores: true, PCoreCount: 8}); got != 6 {
+		t.Fatalf("MaxArm64TCGCPUs(8P) = %d, want 6", got)
+	}
+	if got := MaxArm64TCGCPUs(Report{LogicalCPUs: 4}); got != 4 {
+		t.Fatalf("MaxArm64TCGCPUs(4T) = %d, want 4", got)
+	}
+}

@@ -397,7 +397,7 @@ func (a *App) pollVMs(ctx context.Context) {
 				det.Directory = vmDir
 			}
 			shownDetails[cand.name] = det
-			if line, _ := vmstart.ApplyVMAffinity(loc, cachedHost, vmDir, autoPin, cand.pid, det.CPUs, false); line != "" {
+			if line, _ := vmstart.ApplyVMAffinityForVM(loc, cachedHost, vmDir, autoPin, cand.pid, det.CPUs, det.IsArm64(), false); line != "" {
 				a.emitLog(cand.name, line)
 			}
 		}
@@ -1257,7 +1257,7 @@ func (a *App) StartVM(name string) error {
 		a.emitLog(name, "Start refused: "+err.Error())
 		return err
 	}
-	if err := prep.CheckMemory(curDetail.Memory, rep); err != nil {
+	if err := prep.CheckMemoryForVM(curDetail.Memory, rep, curDetail.IsArm64()); err != nil {
 		a.emitLog(name, "Start refused: "+err.Error())
 		return err
 	}

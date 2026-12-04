@@ -215,8 +215,14 @@ func ValidateCreateLocalized(o CreateOpts, rep host.Report, loc i18n.Locale) []V
 	if !reVMName.MatchString(name) {
 		issues = append(issues, ValidationIssue{Field: "name", Code: "invalid_name", Message: i18n.T(loc, "validate.invalid_name")})
 	}
+	arm64 := o.IsArm64()
 	if o.CPUs < 1 || (rep.LogicalCPUs > 0 && o.CPUs > rep.LogicalCPUs) {
 		issues = append(issues, ValidationIssue{Field: "cpus", Code: "invalid_cpus", Message: i18n.T(loc, "validate.invalid_cpus", max(rep.LogicalCPUs, 1))})
+	} else if arm64 {
+		maxArm := host.MaxArm64TCGCPUs(rep)
+		if o.CPUs > maxArm {
+			issues = append(issues, ValidationIssue{Field: "cpus", Code: "arm64_tcg_cpus", Message: i18n.T(loc, "validate.arm64_tcg_cpus", maxArm)})
+		}
 	}
 	if o.Memory != "" {
 		memGB, ok := ParseSizeGB(o.Memory)
@@ -224,11 +230,10 @@ func ValidateCreateLocalized(o CreateOpts, rep host.Report, loc i18n.Locale) []V
 			issues = append(issues, ValidationIssue{Field: "memory", Code: "invalid_memory", Message: i18n.T(loc, "validate.invalid_memory")})
 		} else if rep.TotalRAMGB > 0 && memGB > rep.TotalRAMGB*0.85 {
 			issues = append(issues, ValidationIssue{Field: "memory", Code: "memory_exceeds_host", Message: i18n.T(loc, "validate.memory_exceeds_host", memGB, rep.TotalRAMGB)})
-		} else if rep.CommitLimitGB > 0 && memGB+host.StartMarginGB > rep.CommitLimitGB-2 {
-			issues = append(issues, ValidationIssue{Field: "memory", Code: "memory_exceeds_commit", Message: i18n.T(loc, "validate.memory_exceeds_commit", memGB, rep.CommitLimitGB, host.RecommendedMemoryGB(rep))})
+		} else if rep.CommitLimitGB > 0 && memGB+host.StartMarginForVM(arm64) > rep.CommitLimitGB-2 {
+			issues = append(issues, ValidationIssue{Field: "memory", Code: "memory_exceeds_commit", Message: i18n.T(loc, "validate.memory_exceeds_commit", memGB, rep.CommitLimitGB, host.RecommendedMemoryGBForVM(rep, arm64))})
 		}
 	}
-	arm64 := o.IsArm64()
 	if arm64 {
 		if g := strings.ToLower(strings.TrimSpace(o.Graphics)); g != "" && g != "reims-vgpu" {
 			issues = append(issues, ValidationIssue{Field: "graphics", Code: "arm64_requires_vgpu", Message: i18n.T(loc, "validate.arm64_requires_vgpu")})
@@ -311,8 +316,16 @@ func ValidateSetLocalized(o SetOpts, current VMDetail, rep host.Report, loc i18n
 	if strings.TrimSpace(o.Name) == "" {
 		issues = append(issues, ValidationIssue{Field: "name", Code: "missing_name", Message: i18n.T(loc, "validate.missing_name")})
 	}
-	if o.CPUs != 0 && (o.CPUs < 1 || (rep.LogicalCPUs > 0 && o.CPUs > rep.LogicalCPUs)) {
-		issues = append(issues, ValidationIssue{Field: "cpus", Code: "invalid_cpus", Message: i18n.T(loc, "validate.invalid_cpus", max(rep.LogicalCPUs, 1))})
+	arm64 := current.IsArm64()
+	if o.CPUs != 0 {
+		if o.CPUs < 1 || (rep.LogicalCPUs > 0 && o.CPUs > rep.LogicalCPUs) {
+			issues = append(issues, ValidationIssue{Field: "cpus", Code: "invalid_cpus", Message: i18n.T(loc, "validate.invalid_cpus", max(rep.LogicalCPUs, 1))})
+		} else if arm64 {
+			maxArm := host.MaxArm64TCGCPUs(rep)
+			if o.CPUs > maxArm {
+				issues = append(issues, ValidationIssue{Field: "cpus", Code: "arm64_tcg_cpus", Message: i18n.T(loc, "validate.arm64_tcg_cpus", maxArm)})
+			}
+		}
 	}
 	if o.Memory != "" {
 		memGB, ok := ParseSizeGB(o.Memory)
@@ -320,11 +333,11 @@ func ValidateSetLocalized(o SetOpts, current VMDetail, rep host.Report, loc i18n
 			issues = append(issues, ValidationIssue{Field: "memory", Code: "invalid_memory", Message: i18n.T(loc, "validate.invalid_memory")})
 		} else if rep.TotalRAMGB > 0 && memGB > rep.TotalRAMGB*0.85 {
 			issues = append(issues, ValidationIssue{Field: "memory", Code: "memory_exceeds_host", Message: i18n.T(loc, "validate.memory_exceeds_host", memGB, rep.TotalRAMGB)})
-		} else if rep.CommitLimitGB > 0 && memGB+host.StartMarginGB > rep.CommitLimitGB-2 {
-			issues = append(issues, ValidationIssue{Field: "memory", Code: "memory_exceeds_commit", Message: i18n.T(loc, "validate.memory_exceeds_commit", memGB, rep.CommitLimitGB, host.RecommendedMemoryGB(rep))})
+		} else if rep.CommitLimitGB > 0 && memGB+host.StartMarginForVM(arm64) > rep.CommitLimitGB-2 {
+			issues = append(issues, ValidationIssue{Field: "memory", Code: "memory_exceeds_commit", Message: i18n.T(loc, "validate.memory_exceeds_commit", memGB, rep.CommitLimitGB, host.RecommendedMemoryGBForVM(rep, arm64))})
 		}
 	}
-	if current.IsArm64() {
+	if arm64 {
 		if g := strings.ToLower(strings.TrimSpace(o.Graphics)); g != "" && g != "reims-vgpu" {
 			issues = append(issues, ValidationIssue{Field: "graphics", Code: "arm64_requires_vgpu", Message: i18n.T(loc, "validate.arm64_requires_vgpu")})
 		}
@@ -760,6 +773,14 @@ func ParseShow(name, text string) VMDetail {
 			d.Arch = "arm64"
 		} else {
 			d.Arch = "x86_64"
+		}
+	}
+	// vmapple-arm64 always attaches disk.img over vmapple-virtio-blk-pci, and
+	// `reims-ctl show` prints "disk.img (raw)" without a controller token.
+	if d.IsArm64() && d.DiskController == "ahci" {
+		lowDisk := strings.ToLower(d.Disk)
+		if !strings.Contains(lowDisk, "sata") && !strings.Contains(lowDisk, "ahci") {
+			d.DiskController = "virtio"
 		}
 	}
 	return d

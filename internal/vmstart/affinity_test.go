@@ -82,4 +82,22 @@ func TestVMAffinityRoundTripAndResolve(t *testing.T) {
 	if rAll.EffectiveMode != AffinityAll || rAll.Mask != 0xFFFF || rAll.ShouldPin {
 		t.Fatalf("explicit all = %+v", rAll)
 	}
+
+	// ARM64 MTTCG on 6P(12T)+8E skips P-core pinning at 6+ vCPUs to avoid SMT oversubscription.
+	alderLake := host.Report{
+		LogicalCPUs:      20,
+		HasHybridCores:   true,
+		PCoreCount:       6,
+		ECoreCount:       8,
+		PCoreMask:        0xFFF,
+		PCoreLogicalCPUs: []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11},
+	}
+	a4 := ResolveVMAffinityForVM(DefaultVMAffinityConfig(), true, alderLake, 4, true)
+	if a4.EffectiveMode != AffinityPCores || a4.Mask != 0xFFF || !a4.ShouldPin {
+		t.Fatalf("arm64 4 vCPU = %+v, want pcores", a4)
+	}
+	a8 := ResolveVMAffinityForVM(DefaultVMAffinityConfig(), true, alderLake, 8, true)
+	if a8.EffectiveMode != AffinityAll || !a8.AutoSkipped || a8.ShouldPin || a8.PCores != 6 {
+		t.Fatalf("arm64 8 vCPU = %+v, want AutoSkipped PCores=6", a8)
+	}
 }

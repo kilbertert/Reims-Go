@@ -10,7 +10,9 @@ import {
   gpuCompatHint,
   gpuOptionValue,
   memorySafeLimitGB,
+  maxArm64CPUs,
   parseMemoryGB,
+  recommendedArm64CPUs,
   recommendedCPUs,
   hidpiLooksLike,
   hostDisplayAdvice,
@@ -346,9 +348,11 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, stats, host, op
 
   const realGPUs = (host.gpus ?? []).filter((g) => g.kind !== 'virtual')
   const threads = Math.max(host.logical_cpus || 0, 1)
-  const cpuRec = recommendedCPUs(host)
-  const memRec = recommendedMemoryGB(host)
-  const memSafe = memorySafeLimitGB(host)
+  const arm64Max = maxArm64CPUs(host)
+  const cpuRec = isArm64 ? recommendedArm64CPUs(host) : recommendedCPUs(host)
+  const cpuMax = isArm64 ? Math.max(arm64Max, form.cpus ?? cpuRec) : threads
+  const memRec = recommendedMemoryGB(host, isArm64)
+  const memSafe = memorySafeLimitGB(host, isArm64)
   const memMax = Math.max(Math.floor((host.total_ram_gb || 16) * 0.85), memRec, 4)
   const memGB = Math.round(parseMemoryGB(form.memory) ?? memRec)
 
@@ -393,26 +397,35 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, stats, host, op
   )
 
   const irqMode = parseKernelIrqchip(form.extra_args)
-  const cpuOver = (form.cpus ?? 0) > threads - 2 && threads > 2
+  const cpuOver = isArm64
+    ? (form.cpus ?? 0) > cpuRec
+    : (form.cpus ?? 0) > threads - 2 && threads > 2
   const memOver = memGB > memSafe
+  const cpuMarks = isArm64
+    ? Array.from(new Set([1, 2, 4, arm64Max, cpuMax].filter((n) => n >= 1 && n <= cpuMax))).sort((a, b) => a - b)
+    : [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64].concat(threads)
   const compute = (
     <>
       <SetGroup title={tr('factCPU')}>
         <SetRow
           {...rowProps('cpus')}
           title={tr('vcpus')}
-          desc={cpuOver ? <span className="warn-text">{tr('cpuOverHint')}</span> : tr('cpuRecHint', { rec: cpuRec, n: threads })}
+          desc={cpuOver
+            ? <span className="warn-text">{isArm64 ? tr('cpuArm64OverHint', { rec: cpuRec, max: arm64Max }) : tr('cpuOverHint')}</span>
+            : isArm64
+              ? tr('cpuArm64RecHint', { rec: cpuRec, max: arm64Max })
+              : tr('cpuRecHint', { rec: cpuRec, n: threads })}
           block={
             <RangeField
               label={tr('vcpus')}
               value={form.cpus ?? cpuRec}
               min={1}
-              max={threads}
+              max={cpuMax}
               unit={tr('coresUnit')}
               onChange={(cpus) => set({ cpus })}
               recommend={[Math.min(4, cpuRec), cpuRec]}
-              warnFrom={threads > 2 ? threads - 1 : undefined}
-              marks={[1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64].concat(threads).map((n) => ({ value: n, label: String(n) }))}
+              warnFrom={isArm64 ? cpuRec + 1 : (threads > 2 ? threads - 1 : undefined)}
+              marks={cpuMarks.map((n) => ({ value: n, label: String(n) }))}
             />
           }
         />

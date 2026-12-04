@@ -16,21 +16,65 @@ type Optimization struct {
 	Detail      string `json:"detail,omitempty"`
 }
 
-// CanSafelyPinPCores reports whether pinning a QEMU process with vmCPUs vCPUs
-// exclusively to the host's P-cores is safe without oversubscribing logical
-// CPUs. On non-SMT hybrid CPUs such as Intel Core Ultra 200 (Arrow Lake, e.g.
-// 6P/6T + 8E), pinning an 8-vCPU VM onto 6 logical CPUs causes XNU spinlock
-// lock-holder preemption stalls. Requires at least vmCPUs+1 P-core logical CPUs
-// so QEMU I/O and vGPU threads have headroom alongside the vCPUs.
+// CanSafelyPinPCores reports whether pinning an x86-64 WHPX QEMU process with
+// vmCPUs vCPUs exclusively to the host's P-cores is safe without oversubscribing
+// logical CPUs.
 func CanSafelyPinPCores(rep Report, vmCPUs int) (bool, int) {
+	return CanSafelyPinPCoresForVM(rep, vmCPUs, false)
+}
+
+// CanSafelyPinPCoresForVM reports whether pinning a QEMU process with vmCPUs
+// vCPUs exclusively to the host's P-cores is safe.
+//
+// For x86-64 WHPX VMs, idle vCPUs execute HLT in hardware, so comparing against
+// P-core logical threads (pThreads >= vmCPUs+1) avoids oversubscription on
+// non-SMT hybrid CPUs such as Arrow Lake (6P/6T + 8E).
+//
+// For ARM64 MTTCG VMs (isArm64=true), every vCPU is a CPU-bound JIT thread and
+// XNU executes synchronous cross-vCPU TLBI barriers and non-paravirtualized
+// spinlocks. Sharing SMT siblings on the same physical P-core causes severe
+// lock-holder preemption stalls, so pinning requires dedicated physical P-core
+// headroom (PCoreCount >= vmCPUs+1).
+func CanSafelyPinPCoresForVM(rep Report, vmCPUs int, isArm64 bool) (bool, int) {
 	pThreads := len(rep.PCoreLogicalCPUs)
 	if pThreads == 0 {
 		pThreads = rep.PCoreCount
 	}
 	if !rep.HasHybridCores || rep.PCoreMask == 0 || pThreads <= 0 || vmCPUs <= 0 {
+		if isArm64 && rep.PCoreCount > 0 {
+			return false, rep.PCoreCount
+		}
 		return false, pThreads
 	}
+	if isArm64 {
+		pCores := rep.PCoreCount
+		if pCores <= 0 {
+			pCores = pThreads
+		}
+		return pCores >= vmCPUs+1, pCores
+	}
 	return pThreads >= vmCPUs+1, pThreads
+}
+
+// MaxArm64TCGCPUs returns the maximum vCPU count that remains responsive under
+// cross-architecture QEMU ARM64 MTTCG on this host. Above 4-6 vCPUs (or beyond
+// physical P-core headroom on hybrid CPUs), synchronous cross-vCPU TLBI
+// rendezvous and XNU spinlock contention cause multi-minute boot stalls.
+func MaxArm64TCGCPUs(rep Report) int {
+	limit := 6
+	if rep.HasHybridCores && rep.PCoreCount > 0 {
+		pCap := max(4, rep.PCoreCount-1)
+		if pCap < limit {
+			limit = pCap
+		}
+	}
+	if rep.LogicalCPUs > 0 && limit > rep.LogicalCPUs {
+		limit = rep.LogicalCPUs
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	return limit
 }
 
 // AffinityPlan describes the safest CPU affinity mask to apply to a running
@@ -42,15 +86,28 @@ type AffinityPlan struct {
 	CoreCount   int
 	ThreadCount int
 	PThreads    int
+	PCores      int
 }
 
-// SelectSafeAffinity chooses P-core-only pinning when P-core logical CPUs have
-// headroom (>= vmCPUs+1). On 3-tier hybrid CPUs (such as Intel Core Ultra 200
-// Arrow Lake: 6P/6T + 8E + 2LP-E) where vmCPUs exceeds P-core threads, it falls
-// back to pinning P+E cores (excluding only the slow SoC LP-E cores) instead of
-// oversubscribing 6 cores or exposing guest vCPUs to LP-E cores.
+// SelectSafeAffinity chooses P-core-only pinning for an x86-64 WHPX VM when
+// P-core logical CPUs have headroom (>= vmCPUs+1), falling back to P+E (no
+// LP-E) or all CPUs.
 func SelectSafeAffinity(rep Report, vmCPUs int) AffinityPlan {
-	ok, pThreads := CanSafelyPinPCores(rep, vmCPUs)
+	return SelectSafeAffinityForVM(rep, vmCPUs, false)
+}
+
+// SelectSafeAffinityForVM chooses the safest affinity mask for an x86-64 WHPX
+// or ARM64 MTTCG VM without oversubscribing P-cores.
+func SelectSafeAffinityForVM(rep Report, vmCPUs int, isArm64 bool) AffinityPlan {
+	pThreads := len(rep.PCoreLogicalCPUs)
+	if pThreads == 0 {
+		pThreads = rep.PCoreCount
+	}
+	pCores := rep.PCoreCount
+	if pCores <= 0 {
+		pCores = pThreads
+	}
+	ok, _ := CanSafelyPinPCoresForVM(rep, vmCPUs, isArm64)
 	if ok {
 		return AffinityPlan{
 			Mode:        "pcores",
@@ -59,6 +116,7 @@ func SelectSafeAffinity(rep Report, vmCPUs int) AffinityPlan {
 			CoreCount:   rep.PCoreCount,
 			ThreadCount: pThreads,
 			PThreads:    pThreads,
+			PCores:      pCores,
 		}
 	}
 	if rep.LPECoreCount > 0 && rep.NonLPEMask > 0 && vmCPUs > 0 {
@@ -78,12 +136,14 @@ func SelectSafeAffinity(rep Report, vmCPUs int) AffinityPlan {
 				CoreCount:   rep.PCoreCount + rep.ECoreCount,
 				ThreadCount: nonLPEThreads,
 				PThreads:    pThreads,
+				PCores:      pCores,
 			}
 		}
 	}
 	return AffinityPlan{
 		Mode:     "all",
 		PThreads: pThreads,
+		PCores:   pCores,
 	}
 }
 

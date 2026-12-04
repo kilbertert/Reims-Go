@@ -59,6 +59,19 @@ func TestParseSerialAndQemuMilestones(t *testing.T) {
 	if k != "serial:xnu" || !strings.Contains(msg, "XNU") {
 		t.Fatalf("serial xnu = %q, %q", k, msg)
 	}
+	k, msg = parseSerialMilestone(i18n.ZhCN, `ambrosia: Ambrosia 0.1.3`)
+	if k != "serial:ambrosia" || !strings.Contains(msg, "Ambrosia") {
+		t.Fatalf("serial ambrosia = %q, %q", k, msg)
+	}
+	k, msg = parseSerialMilestone(i18n.ZhCN, `ambrosia: entering the kernel at 0x104948480`)
+	if k != "serial:xnu-arm64" || !strings.Contains(msg, "TCG") {
+		t.Fatalf("serial xnu-arm64 = %q, %q", k, msg)
+	}
+
+	k, msg = parseQemuMilestone(i18n.ZhCN, `reims-vgpu INFO reims_vgpu::graphics: the display shows IOSurface 4 (was 0; 0 is the scanout)`)
+	if k != "qemu:iosurface" || !strings.Contains(msg, "Metal") {
+		t.Fatalf("qemu iosurface = %q, %q", k, msg)
+	}
 
 	k, msg = parseQemuMilestone(i18n.ZhCN, `reims-vgpu INFO reims_vgpu_vulkan::rt_platform: the rt platform's device: NVIDIA GeForce RTX 4070 Ti (10de:2782), driver NVIDIA 610.88; instance extensions`)
 	if k != "qemu:gpu" || !strings.Contains(msg, "RTX 4070 Ti") {

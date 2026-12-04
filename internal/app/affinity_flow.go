@@ -59,7 +59,8 @@ func (a *App) findRunningVMPID(ctx context.Context, name string) int {
 
 func buildVMAffinityStatus(detail reims.VMDetail, rep host.Report, globalAutoPin bool, pid int) VMAffinityStatus {
 	cfg := vmstart.ReadVMAffinity(detail.Directory)
-	res := vmstart.ResolveVMAffinity(cfg, globalAutoPin, rep, detail.CPUs)
+	isArm64 := detail.IsArm64()
+	res := vmstart.ResolveVMAffinityForVM(cfg, globalAutoPin, rep, detail.CPUs, isArm64)
 	savedCPUs := cfg.CPUs
 	if savedCPUs == nil {
 		savedCPUs = []int{}
@@ -67,6 +68,10 @@ func buildVMAffinityStatus(detail reims.VMDetail, rep host.Report, globalAutoPin
 	effCPUs := res.CPUs
 	if effCPUs == nil {
 		effCPUs = []int{}
+	}
+	oversub := detail.CPUs > 0 && len(effCPUs) > 0 && len(effCPUs) < detail.CPUs
+	if isArm64 && res.EffectiveMode == vmstart.AffinityPCores && rep.PCoreCount > 0 && detail.CPUs >= rep.PCoreCount {
+		oversub = true
 	}
 	st := VMAffinityStatus{
 		Mode:             string(res.ConfigMode),
@@ -76,7 +81,7 @@ func buildVMAffinityStatus(detail reims.VMDetail, rep host.Report, globalAutoPin
 		EffectiveCPUs:    effCPUs,
 		EffectiveMaskHex: res.MaskHex,
 		VCPUs:            detail.CPUs,
-		Oversubscribed:   detail.CPUs > 0 && len(effCPUs) > 0 && len(effCPUs) < detail.CPUs,
+		Oversubscribed:   oversub,
 		Running:          detail.State == "running" || pid > 0,
 		PID:              pid,
 	}
@@ -145,7 +150,7 @@ func (a *App) SetVMAffinity(name string, req VMAffinityUpdate) (VMAffinityStatus
 		pid = a.findRunningVMPID(a.baseCtx(), name)
 	}
 	if pid > 0 {
-		line, applyErr := vmstart.ApplyVMAffinity(loc, rep, detail.Directory, globalAutoPin, pid, detail.CPUs, true)
+		line, applyErr := vmstart.ApplyVMAffinityForVM(loc, rep, detail.Directory, globalAutoPin, pid, detail.CPUs, detail.IsArm64(), true)
 		if line != "" {
 			a.emitLog(name, line)
 		}

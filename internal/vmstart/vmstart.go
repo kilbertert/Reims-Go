@@ -87,19 +87,24 @@ func (p *Prep) CheckWHPX(rep host.Report) error {
 	}
 }
 
-// CheckMemory refuses to start a VM whose guest RAM can't be committed right
-// now. Without it QEMU exits with "Cannot set up guest memory 'ram'" (measured
-// 2026-11-28, portable-runtime-spec.md §5.1), which says nothing about what to do.
+// CheckMemory refuses to start an x86-64 VM whose guest RAM can't be committed
+// right now.
 func (p *Prep) CheckMemory(memory string, rep host.Report) error {
+	return p.CheckMemoryForVM(memory, rep, false)
+}
+
+// CheckMemoryForVM refuses to start a VM whose guest RAM plus host margin
+// (1 GB for WHPX, 3 GB for ARM64 TCG's 2 GiB tb-size + BAR2) can't be committed.
+func (p *Prep) CheckMemoryForVM(memory string, rep host.Report, isArm64 bool) error {
 	avail, ok := host.CommitAvailGB()
 	if !ok {
 		return nil
 	}
 	memGB, ok := reims.ParseSizeGB(memory)
-	if !ok || memGB+host.StartMarginGB <= avail {
+	if !ok || memGB+host.StartMarginForVM(isArm64) <= avail {
 		return nil
 	}
-	return fmt.Errorf("%s", i18n.T(p.cfg.Locale, "err.commit_memory", memGB, avail, host.RecommendedMemoryGB(rep)))
+	return fmt.Errorf("%s", i18n.T(p.cfg.Locale, "err.commit_memory", memGB, avail, host.RecommendedMemoryGBForVM(rep, isArm64)))
 }
 
 // WaitForCommitMemory waits up to timeout for Windows to have enough free

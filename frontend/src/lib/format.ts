@@ -8,12 +8,13 @@ const MEMORY_CHOICES = [4, 6, 8, 12, 16, 24, 32, 48, 64]
 
 /**
  * Largest offered memory size that fits in 60% of physical RAM and in the
- * commit memory free now, minus 1 GB for QEMU and 2 GB for the host. Mirrors
- * host.RecommendedMemoryGB (internal/host/memory.go).
+ * commit memory free now, minus VM overhead (1 GB WHPX / 3 GB ARM64 TCG) and
+ * 2 GB for the host. Mirrors host.RecommendedMemoryGBForVM (internal/host/memory.go).
  */
-export function recommendedMemoryGB(host: HostReport): number {
+export function recommendedMemoryGB(host: HostReport, isArm64 = false): number {
+  const margin = isArm64 ? 5 : 3
   let limit = host.total_ram_gb * 0.6
-  if (host.commit_avail_gb > 0) limit = Math.min(limit, host.commit_avail_gb - 3)
+  if (host.commit_avail_gb > 0) limit = Math.min(limit, host.commit_avail_gb - margin)
   return MEMORY_CHOICES.reduce((best, m) => (m <= limit ? m : best), MEMORY_CHOICES[0])
 }
 
@@ -24,16 +25,40 @@ export const MEMORY_MARKS = MEMORY_CHOICES
  * Largest memory size in GB that still fits the same limits
  * recommendedMemoryGB applies; above it the settings slider turns amber.
  */
-export function memorySafeLimitGB(host: HostReport): number {
+export function memorySafeLimitGB(host: HostReport, isArm64 = false): number {
+  const margin = isArm64 ? 5 : 3
   let limit = host.total_ram_gb * 0.6
-  if (host.commit_avail_gb > 0) limit = Math.min(limit, host.commit_avail_gb - 3)
-  return Math.max(Math.floor(limit), recommendedMemoryGB(host))
+  if (host.commit_avail_gb > 0) limit = Math.min(limit, host.commit_avail_gb - margin)
+  return Math.max(Math.floor(limit), recommendedMemoryGB(host, isArm64))
 }
 
-/** vCPU count suggested for a new VM; same rule as the create wizard. */
+/** vCPU count suggested for a new x86-64 WHPX VM; same rule as the create wizard. */
 export function recommendedCPUs(host: HostReport): number {
   const rec = host.logical_cpus >= 12 ? 8 : 4
   return host.logical_cpus > 0 ? Math.min(rec, host.logical_cpus) : rec
+}
+
+/**
+ * Recommended vCPU count for an ARM64 cross-arch TCG VM. Upstream reims-vgpu
+ * runs ARM64 TCG at 4 vCPUs; more vCPUs increase cross-core TLB/spinlock overhead.
+ */
+export function recommendedArm64CPUs(host: HostReport): number {
+  return Math.min(4, recommendedCPUs(host))
+}
+
+/**
+ * Maximum responsive vCPU count for an ARM64 cross-arch TCG VM on this host.
+ * Mirrors host.MaxArm64TCGCPUs (internal/host/optimizations.go).
+ */
+export function maxArm64CPUs(host: HostReport): number {
+  let limit = 6
+  if (host.has_hybrid_cores && host.p_core_count > 0) {
+    limit = Math.min(limit, Math.max(4, host.p_core_count - 1))
+  }
+  if (host.logical_cpus > 0 && limit > host.logical_cpus) {
+    limit = host.logical_cpus
+  }
+  return Math.max(limit, 1)
 }
 
 /** "16G" / "16384M" / "16GiB" → 16. Null when the shape is unknown. */

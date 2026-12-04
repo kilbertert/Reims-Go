@@ -4,6 +4,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
 func TestBuildCreateArgs(t *testing.T) {
@@ -171,5 +174,47 @@ func TestParseShowNonDefaultLines(t *testing.T) {
 	}
 	if d := ParseShow("m0", "m0\n  graphics      reims-vgpu, its own GPU device and macOS drivers\n  stop timeout  30 s\n"); d.Graphics != "reims-vgpu" || d.StopTimeout != 30 {
 		t.Errorf("reims-vgpu / 30 s parsed as %q / %d", d.Graphics, d.StopTimeout)
+	}
+}
+
+func TestParseShowArm64DefaultsVirtioAndValidateArm64CPUs(t *testing.T) {
+	sample := `macos-27
+  state         stopped
+  kind          arm64 macOS guest (vmapple and Ambrosia, emulated by TCG)
+  directory     D:\Data\vms\macos-27
+  cpus          4
+  memory        16G
+  disk          disk.img (raw)
+  graphics      reims-vgpu, its own GPU device and macOS drivers`
+	d := ParseShow("macos-27", sample)
+	if !d.IsArm64() || d.DiskController != "virtio" {
+		t.Fatalf("arm64 ParseShow = %+v, want arch=arm64 disk_controller=virtio", d)
+	}
+
+	rep := host.Report{
+		LogicalCPUs:    20,
+		HasHybridCores: true,
+		PCoreCount:     6,
+		ECoreCount:     8,
+		TotalRAMGB:     39.7,
+		CommitLimitGB:  48.0,
+		CommitAvailGB:  24.0,
+	}
+	if iss := ValidateSetLocalized(SetOpts{Name: "macos-27", CPUs: 4, Memory: "16G"}, d, rep, i18n.ZhCN); len(iss) != 0 {
+		t.Fatalf("4 vCPU / 16G should be valid, got %+v", iss)
+	}
+	iss8 := ValidateSetLocalized(SetOpts{Name: "macos-27", CPUs: 8, Memory: "16G"}, d, rep, i18n.ZhCN)
+	if len(iss8) != 1 || iss8[0].Code != "arm64_tcg_cpus" {
+		t.Fatalf("8 vCPU on arm64 should return arm64_tcg_cpus, got %+v", iss8)
+	}
+	issCreate := ValidateCreateLocalized(CreateOpts{Name: "m27", Arch: "arm64", SourceMode: "ipsw", IPSW: "latest", CPUs: 8, Memory: "16G"}, rep, i18n.EnUS)
+	foundCap := false
+	for _, it := range issCreate {
+		if it.Code == "arm64_tcg_cpus" {
+			foundCap = true
+		}
+	}
+	if !foundCap {
+		t.Fatalf("expected arm64_tcg_cpus issue on create with 8 vCPUs, got %+v", issCreate)
 	}
 }
