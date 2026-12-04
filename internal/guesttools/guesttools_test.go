@@ -422,6 +422,18 @@ func TestBuildToolsDiskImageAndScriptSyntax(t *testing.T) {
 			t.Fatalf("sh -n %s failed: %v\n%s", name, err, out)
 		}
 	}
+
+	// Ensure clipboard reading tries lightweight pbpaste before falling back to
+	// osascript, and relaxes polling cadence on arm64 (TCG) guests.
+	agentSrc := string(GuestAgentScript())
+	pbIdx := strings.Index(agentSrc, `pbpaste >"$out_file"`)
+	osaIdx := strings.Index(agentSrc, `osascript -e 'clipboard info'`)
+	if pbIdx < 0 || osaIdx < 0 || pbIdx > osaIdx {
+		t.Fatalf("read_local_clipboard must run pbpaste before osascript (pbIdx=%d osaIdx=%d)", pbIdx, osaIdx)
+	}
+	if !strings.Contains(agentSrc, `if [ "$ARCH" = "arm64" ]; then`) {
+		t.Fatalf("guest-tools.sh should adapt clipboard/image polling cadence for arm64 guests")
+	}
 }
 
 func TestTextInputV3HandshakeAndV2Fallback(t *testing.T) {

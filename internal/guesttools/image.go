@@ -309,48 +309,63 @@ report_status() {
     curl -fsS -m 3 -X POST \
         -H "Authorization: Bearer $REIMS_TOKEN" \
         -H "Content-Type: application/json" \
-        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":5}" \
+        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":6}" \
         "$REIMS_HOST_URL/v1/status" >/dev/null 2>&1 || true
 }
 
+ARCH=$(uname -m 2>/dev/null || echo x86_64)
+if [ "$ARCH" = "arm64" ]; then
+    CLIP_POLL_WAIT=6
+    IMAGE_PROBE_EVERY=6
+    HOST_CFG_EVERY=8
+else
+    CLIP_POLL_WAIT=2
+    IMAGE_PROBE_EVERY=3
+    HOST_CFG_EVERY=5
+fi
+
 read_local_clipboard() {
     out_file="$1"
-    # Fast path: inspect macOS clipboard types via osascript to detect screenshots/images.
+    probe_images="${2:-0}"
+    # Fast path: pbpaste is a lightweight native binary and handles all text
+    # clipboards without spawning osascript (which triggers heavy OSA/secinitd/
+    # tccd cascades, especially under ARM64 TCG emulation).
+    pbpaste >"$out_file" 2>/dev/null || : >"$out_file"
+    if [ -s "$out_file" ] || [ "$probe_images" != "1" ]; then
+        echo "text"
+        return 0
+    fi
+    # Slow path: only inspect image clipboards via osascript when pbpaste is
+    # empty and this tick is scheduled for an image probe.
     cinfo=$(osascript -e 'clipboard info' 2>/dev/null || true)
-    has_text=0
     case "$cinfo" in
-        *utf8*|*"Unicode text"*|*string*) has_text=1 ;;
-    esac
-    if [ "$has_text" -eq 0 ]; then
-        case "$cinfo" in
-            *PNGf*)
-                rm -f "$out_file"
-                if osascript -e "set fp to open for access POSIX file \"$out_file\" with write permission" \
-                             -e "set eof fp to 0" \
-                             -e "write (the clipboard as «class PNGf») to fp" \
-                             -e "close access fp" >/dev/null 2>&1 && [ -s "$out_file" ]; then
+        *PNGf*)
+            rm -f "$out_file"
+            if osascript -e "set fp to open for access POSIX file \"$out_file\" with write permission" \
+                         -e "set eof fp to 0" \
+                         -e "write (the clipboard as «class PNGf») to fp" \
+                         -e "close access fp" >/dev/null 2>&1 && [ -s "$out_file" ]; then
+                echo "png"
+                return 0
+            fi
+            ;;
+        *TIFF*)
+            tiff_tmp="$TMP_DIR/clip_in.tiff"
+            rm -f "$tiff_tmp" "$out_file"
+            if osascript -e "set fp to open for access POSIX file \"$tiff_tmp\" with write permission" \
+                         -e "set eof fp to 0" \
+                         -e "write (the clipboard as TIFF picture) to fp" \
+                         -e "close access fp" >/dev/null 2>&1 && [ -s "$tiff_tmp" ]; then
+                if sips -s format png "$tiff_tmp" --out "$out_file" >/dev/null 2>&1 && [ -s "$out_file" ]; then
+                    rm -f "$tiff_tmp"
                     echo "png"
                     return 0
                 fi
-                ;;
-            *TIFF*)
-                tiff_tmp="$TMP_DIR/clip_in.tiff"
-                rm -f "$tiff_tmp" "$out_file"
-                if osascript -e "set fp to open for access POSIX file \"$tiff_tmp\" with write permission" \
-                             -e "set eof fp to 0" \
-                             -e "write (the clipboard as TIFF picture) to fp" \
-                             -e "close access fp" >/dev/null 2>&1 && [ -s "$tiff_tmp" ]; then
-                    if sips -s format png "$tiff_tmp" --out "$out_file" >/dev/null 2>&1 && [ -s "$out_file" ]; then
-                        rm -f "$tiff_tmp"
-                        echo "png"
-                        return 0
-                    fi
-                fi
-                rm -f "$tiff_tmp"
-                ;;
-        esac
-    fi
-    pbpaste >"$out_file" 2>/dev/null || : >"$out_file"
+            fi
+            rm -f "$tiff_tmp"
+            ;;
+    esac
+    : >"$out_file"
     echo "text"
 }
 
@@ -360,6 +375,7 @@ write_local_png() {
 }
 
 last_clip_hash=""
+last_clip_kind="text"
 clip_enabled="1"
 tick=0
 TAB=$(printf '\t')
@@ -374,8 +390,17 @@ sync_clipboard() {
     clip_out="$TMP_DIR/clip_out"
     hdr_out="$TMP_DIR/clip_hdr"
 
-    local_kind=$(read_local_clipboard "$clip_in")
-    if [ "$local_kind" = "png" ]; then
+    probe_images=0
+    if [ $((tick % IMAGE_PROBE_EVERY)) -eq 0 ]; then
+        probe_images=1
+    fi
+    local_kind=$(read_local_clipboard "$clip_in" "$probe_images")
+    if [ "$probe_images" -eq 0 ] && [ "$last_clip_kind" = "png" ] && [ ! -s "$clip_in" ]; then
+        # Preserve active PNG clipboard state between image-probe ticks without
+        # spawning osascript on every loop iteration.
+        local_kind="png"
+        cur_hash="$last_clip_hash"
+    elif [ "$local_kind" = "png" ]; then
         cur_hash=$(hash_png_file "$clip_in")
     else
         cur_hash=$(hash_file "$clip_in")
@@ -390,17 +415,20 @@ sync_clipboard() {
             --data-binary "@$clip_in" \
             "$REIMS_HOST_URL/v1/clipboard" >/dev/null 2>&1; then
             last_clip_hash="$cur_hash"
+            last_clip_kind="$local_kind"
         fi
         return 0
     fi
 
-    # Long-poll up to 2s: host changes return immediately (~150ms), idle stays quiet.
-    code=$(curl -sS -m 5 -D "$hdr_out" -o "$clip_out" -w '%{http_code}' \
+    # Long-poll: host changes return immediately (~150ms), idle stays quiet.
+    poll_max=$((CLIP_POLL_WAIT + 4))
+    code=$(curl -sS -m "$poll_max" -D "$hdr_out" -o "$clip_out" -w '%{http_code}' \
         -H "Authorization: Bearer $REIMS_TOKEN" \
-        "$REIMS_HOST_URL/v1/clipboard?since=$last_clip_hash&wait=2&accept=image" 2>/dev/null || echo "000")
+        "$REIMS_HOST_URL/v1/clipboard?since=$last_clip_hash&wait=$CLIP_POLL_WAIT&accept=image" 2>/dev/null || echo "000")
     if [ "$code" = "200" ]; then
         new_hash=$(awk 'tolower($1)=="x-clip-hash:" {gsub(/\r/,"",$2); print $2; exit}' "$hdr_out")
         new_kind=$(awk 'tolower($1)=="x-clip-kind:" {gsub(/\r/,"",$2); print tolower($2); exit}' "$hdr_out")
+        [ -n "$new_kind" ] || new_kind="text"
         if [ -n "$new_hash" ] && [ "$new_hash" != "$cur_hash" ]; then
             if [ "$new_kind" = "png" ]; then
                 write_local_png "$clip_out"
@@ -408,14 +436,17 @@ sync_clipboard() {
                 pbcopy <"$clip_out" 2>/dev/null || true
             fi
             last_clip_hash="$new_hash"
+            last_clip_kind="$new_kind"
         elif [ -n "$new_hash" ]; then
             last_clip_hash="$new_hash"
+            last_clip_kind="$new_kind"
         fi
     elif [ "$code" = "503" ]; then
-        # Feature disabled on host: back off instead of busy-looping osascript + curl (M11).
+        # Feature disabled on host: back off instead of busy-looping (M11).
         sleep 5
     elif [ "$code" = "304" ] && [ -z "$last_clip_hash" ]; then
         last_clip_hash="$cur_hash"
+        last_clip_kind="$local_kind"
     elif [ "$code" = "000" ]; then
         sleep 2
     fi
@@ -520,7 +551,7 @@ text_input_loop &
 TEXT_INPUT_PID=$!
 
 while :; do
-    if [ $((tick % 5)) -eq 0 ]; then
+    if [ $((tick % HOST_CFG_EVERY)) -eq 0 ]; then
         load_conf
         ensure_webdav_mount
         apply_host_config
